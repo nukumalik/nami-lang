@@ -42,7 +42,6 @@ cc -O2 -std=c11 → native binary
 
 ## Current Limitations (v0.1/v0.2)
 
-- User-defined generics `<T>` are not yet implemented (`Map<K, V>` is a built-in monomorphized collection).
 - Arrow functions currently support expression bodies (`x => expr`) inside `map`, `filter`, `find`, and `forEach` (block-body closures stored in variables are not yet implemented).
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
 - `switch` currently targets discriminated unions with `bool` or `string` literal tags.
@@ -54,7 +53,6 @@ cc -O2 -std=c11 → native binary
   - Fixed-width numeric types (`i32`, `u8`, `f32`)
 - **v0.3:**
   - Broader standard library (net, JSON)
-  - Generics `<T>`
   - Richer fix hints on diagnostics
 - **v1.0+:**
   - Cranelift backend for fast debug builds and LLVM backend for max-optimization release builds

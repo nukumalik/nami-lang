@@ -14,7 +14,7 @@ use nami_codegen_c::emit_c;
 use nami_lexer::Lexer;
 use nami_parser::ast::{Item, Program};
 use nami_parser::parse;
-use nami_types::check;
+use nami_types::{check, monomorphize};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -272,8 +272,36 @@ fn load_and_check(path: &Path) -> Program {
         }
         process::exit(1);
     }
-    let program = Program {
+    let raw_program = Program {
         items: loader.merged_items,
+    };
+    let program = match monomorphize(&raw_program) {
+        Ok(p) => p,
+        Err(errors) => {
+            let entry_canon = fs::canonicalize(path).ok();
+            for err in errors {
+                let err_canon = err
+                    .item_index
+                    .and_then(|i| loader.item_sources.get(i))
+                    .or(entry_canon.as_ref());
+                if let Some(canon) = err_canon
+                    && let Some(src) = loader.sources.get(canon)
+                {
+                    let display_path = if entry_canon.as_ref() == Some(canon) {
+                        path
+                    } else {
+                        canon.as_path()
+                    };
+                    eprint!(
+                        "{}",
+                        format_diagnostic("type", display_path, src, err.span, &err.message)
+                    );
+                } else {
+                    eprintln!("{}", err);
+                }
+            }
+            process::exit(1);
+        }
     };
     if let Err(errors) = check(&program) {
         let entry_canon = fs::canonicalize(path).ok();

@@ -87,3 +87,4 @@ Hello, John Doe!
 | `examples/cli_io.nm` | Minimal stdlib: `args`, `writeFile`, `readFile`, diverging `exit(1)` narrowing |
 | `examples/strings.nm` | Built-in string methods (`trim`, `toUpper`, `toLower`, `includes`, `startsWith`, `endsWith`, `replace`, `split`) |
 | `examples/maps.nm` | Generic hash maps (`Map<K, V>`) with `string`/`int`/`bool` keys, arrays, and nested maps |
+| `examples/generics.nm` | Generic functions & structs (`<T>`, `<A, B>`), call-site inference, and `<T: Interface>` bounds |

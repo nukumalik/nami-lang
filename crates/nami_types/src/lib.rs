@@ -1,3 +1,7 @@
+pub mod generics;
+
+pub use generics::monomorphize;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -2639,6 +2643,13 @@ pub fn resolve_type(ty: &TypeExpr) -> Type {
         TypeKind::Void => Type::Void,
         TypeKind::Error => Type::Error,
         TypeKind::Named(name) => Type::Named(name.clone()),
+        TypeKind::Generic(name, args) => {
+            let parts: Vec<String> = args
+                .iter()
+                .map(|a| resolve_type(a).to_string())
+                .collect();
+            Type::Named(format!("{name}__{}", parts.join("__")))
+        }
         TypeKind::Nullable(inner) => Type::Nullable(Box::new(resolve_type(inner))),
         TypeKind::Array(inner) => Type::Array(Box::new(resolve_type(inner))),
         TypeKind::Map(k, v) => {
@@ -3326,5 +3337,65 @@ function main(): void {
 }
 "#;
         assert!(check_src(bad_key).is_err());
+    }
+
+    #[test]
+    fn monomorphizes_generics_and_checks_bounds() {
+        let ok = r#"
+interface Named {
+  name: string
+}
+
+type User = {
+  name: string
+  age: int
+}
+
+type Box<T> = {
+  value: T
+}
+
+function identity<T>(x: T): T {
+  return x
+}
+
+function greet<T: Named>(item: T): string {
+  return `Hi, ${item.name}!`
+}
+
+function main(): void {
+  const n = identity(42)
+  const s = identity("nami")
+  const b: Box<int> = { value: n }
+  const u: User = { name: "Nami", age: 1 }
+  println(`${s} ${b.value} ${greet(u)}`)
+}
+"#;
+        let parsed = nami_parser::parse(ok).expect("parse ok");
+        let mono = monomorphize(&parsed).expect("monomorphize ok");
+        assert!(check(&mono).is_ok());
+
+        let bad_bound = r#"
+interface Named {
+  name: string
+}
+
+type Point = {
+  x: int
+  y: int
+}
+
+function greet<T: Named>(item: T): string {
+  return item.name
+}
+
+function main(): void {
+  const p: Point = { x: 1, y: 2 }
+  println(greet(p))
+}
+"#;
+        let parsed_bad = nami_parser::parse(bad_bound).expect("parse bad");
+        let err = monomorphize(&parsed_bad).expect_err("should fail bound check");
+        assert!(err[0].message.contains("does not satisfy bound `Named`"));
     }
 }

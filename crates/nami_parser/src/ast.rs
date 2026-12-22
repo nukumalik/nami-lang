@@ -12,6 +12,7 @@ pub struct ImportDecl {
     pub span: Span,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Import(ImportDecl),
@@ -70,9 +71,17 @@ pub struct SwitchArm {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TypeParam {
+    pub name: String,
+    pub bound: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
     pub exported: bool,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<StructField>,
     pub span: Span,
 }
@@ -91,6 +100,7 @@ pub struct FunctionDecl {
     pub exported: bool,
     pub receiver: Option<TypeExpr>,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
     pub body: Block,
@@ -119,6 +129,7 @@ pub enum TypeKind {
     Void,
     Error,
     Named(String),
+    Generic(String, Vec<TypeExpr>),
     Nullable(Box<TypeExpr>),
     Array(Box<TypeExpr>),
     Map(Box<TypeExpr>, Box<TypeExpr>),

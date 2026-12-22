@@ -5,7 +5,7 @@ use std::fmt;
 use ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, ImportDecl,
     InterfaceDecl, InterfaceMethod, Item, Param, Program, Stmt, StructField, SwitchArm, TagValue,
-    TemplatePart, TypeDecl, TypeExpr, TypeKind, UnaryOp, UnionDecl, UnionVariant,
+    TemplatePart, TypeDecl, TypeExpr, TypeKind, TypeParam, UnaryOp, UnionDecl, UnionVariant,
 };
 use nami_lexer::{Lexer, Span, Token, TokenKind};
 
@@ -239,9 +239,39 @@ impl Parser {
         })
     }
 
+    fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, ParseError> {
+        if !self.eat(&TokenKind::Lt) {
+            return Ok(Vec::new());
+        }
+        let mut params = Vec::new();
+        loop {
+            let (name, start_span) = self.expect_ident("type parameter name")?;
+            let (bound, end_span) = if self.eat(&TokenKind::Colon) {
+                let (b, bspan) = self.expect_ident("interface bound name")?;
+                (Some(b), bspan)
+            } else {
+                (None, start_span)
+            };
+            params.push(TypeParam {
+                name,
+                bound,
+                span: start_span.merge(end_span),
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+            if self.check(&TokenKind::Gt) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::Gt, "`>`")?;
+        Ok(params)
+    }
+
     fn parse_type_or_union(&mut self, exported: bool) -> Result<Item, ParseError> {
         let kw = self.expect(&TokenKind::Type, "`type`")?;
         let (name, _) = self.expect_ident("type name")?;
+        let type_params = self.parse_type_params()?;
         self.expect(&TokenKind::Eq, "`=`")?;
 
         // Leading `|` always indicates a discriminated union declaration
@@ -338,6 +368,7 @@ impl Parser {
             Ok(Item::TypeDecl(TypeDecl {
                 exported,
                 name,
+                type_params,
                 fields: struct_fields,
                 span: kw.span.merge(close.span),
             }))
@@ -473,6 +504,12 @@ impl Parser {
             }
         };
 
+        let type_params = if receiver.is_none() {
+            self.parse_type_params()?
+        } else {
+            Vec::new()
+        };
+
         self.expect(&TokenKind::LParen, "`(`")?;
 
         let mut params = Vec::new();
@@ -518,6 +555,7 @@ impl Parser {
             exported,
             receiver,
             name,
+            type_params,
             params,
             return_type,
             body,
@@ -560,6 +598,24 @@ impl Parser {
                 let end_tok = self.expect(&TokenKind::Gt, "`>`")?;
                 TypeExpr {
                     kind: TypeKind::Map(Box::new(key_ty), Box::new(val_ty)),
+                    span: tok.span.merge(end_tok.span),
+                }
+            }
+            TokenKind::Ident(name) if name != "Map" && self.check(&TokenKind::Lt) => {
+                self.advance(); // consume `<`
+                let mut type_args = Vec::new();
+                loop {
+                    type_args.push(self.parse_type()?);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                    if self.check(&TokenKind::Gt) {
+                        break;
+                    }
+                }
+                let end_tok = self.expect(&TokenKind::Gt, "`>`")?;
+                TypeExpr {
+                    kind: TypeKind::Generic(name, type_args),
                     span: tok.span.merge(end_tok.span),
                 }
             }
@@ -1663,5 +1719,42 @@ function main(): void {
             panic!("expected Function");
         };
         assert_eq!(fd.body.stmts.len(), 3);
+    }
+
+    #[test]
+    fn parses_generics_and_interface_bounds() {
+        let src = r#"
+interface Named {
+  name: string
+}
+
+type Box<T> = {
+  value: T
+}
+
+function identity<T>(x: T): T {
+  return x
+}
+
+function show<T: Named>(item: T): string {
+  return item.name
+}
+
+function main(): void {
+  const b: Box<int> = { value: 42 }
+  println(b.value)
+}
+"#;
+        let program = parse(src).expect("should parse generics");
+        let Item::TypeDecl(td) = &program.items[1] else {
+            panic!("expected TypeDecl");
+        };
+        assert_eq!(td.type_params.len(), 1);
+        assert_eq!(td.type_params[0].name, "T");
+
+        let Item::Function(show_fn) = &program.items[3] else {
+            panic!("expected Function");
+        };
+        assert_eq!(show_fn.type_params[0].bound.as_deref(), Some("Named"));
     }
 }

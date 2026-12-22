@@ -71,3 +71,36 @@ Nami does **not** require a `let self` or `mut self` annotation. Instead, the co
   - Compiles to pass-by-pointer in C (e.g., `void User_rename(User* self, nami_str_t next)`).
 
 > **Note:** Field-level immutability (`id!: int`) is always enforced even inside methods. Attempting `self.id = 0` is always a compile error.
+
+## Generics (`<T>`) & Interface Bounds
+
+Functions and structs can declare one or more type parameters with optional structural interface bounds (`<T: Interface>`). Generic declarations are **monomorphized at compile time** into concrete C11 types and functions with zero runtime overhead:
+
+```typescript
+interface Named {
+  name: string
+}
+
+type Box<T> = {
+  value: T
+}
+
+function identity<T>(x: T): T {
+  return x
+}
+
+function greet<T: Named>(item: T): string {
+  return `Hello, ${item.name}!`
+}
+
+function main(): void {
+  const n = identity(42)               // inferred as T = int
+  const b: Box<string> = { value: "hi" }
+  println(`${n} ${b.value}`)
+}
+```
+
+- **Call-site inference:** Generic functions infer type arguments from their call arguments (`identity(42)`).
+- **Explicit type annotations:** Generic structs specify type arguments in type position (`const b: Box<int> = { value: 42 }`).
+- **Interface bounds:** `<T: Named>` verifies structurally that the concrete type has all fields and methods required by `Named`.
+- Note: `Box<T>` and `Pair<A, B>` in `examples/generics.nm` are plain user-defined stack structs, not built-in heap pointers like Rust's `Box<T>`.
