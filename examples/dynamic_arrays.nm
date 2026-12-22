@@ -1,0 +1,33 @@
+function main(): void {
+  let nums: int[] = []
+  println(`initially empty=${nums.isEmpty()}`)
+
+  for (let i = 0; i < 10; i = i + 1) {
+    if (i % 2 == 0) {
+      continue
+    }
+    if (i > 7) {
+      break
+    }
+    nums.push(i * 10)
+  }
+
+  nums.unshift(5)
+  println(`after unshift(5): len=${nums.length}, first=${nums.first() ?? -1}, last=${nums.last() ?? -1}`)
+  println(`contains(30)=${nums.contains(30)}, indexOf(30)=${nums.indexOf(30) ?? -1}`)
+  println(`contains(99)=${nums.contains(99)}, indexOf(99)=${nums.indexOf(99) ?? -1}`)
+
+  const shifted = nums.shift() ?? -1
+  println(`shifted=${shifted}, new first=${nums.first() ?? -1}`)
+
+  nums.reverse()
+  println(`reversed first=${nums.first() ?? -1}, last=${nums.last() ?? -1}`)
+
+  nums.clear()
+  println(`after clear: empty=${nums.isEmpty()}, len=${nums.length}`)
+
+  const tags: string[] = ["nami", "rust", "ts"]
+  const csv = tags.join(", ")
+  println(`joined: ${csv}`)
+  println(`has rust=${tags.contains("rust")}, rust at=${tags.indexOf("rust") ?? -1}`)
+}

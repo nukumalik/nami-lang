@@ -504,6 +504,20 @@ impl Parser {
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
             TokenKind::For => self.parse_for(),
+            TokenKind::Break => {
+                let tok = self.advance();
+                let end = self.eat_optional_semicolon().unwrap_or(tok.span);
+                Ok(Stmt::Break {
+                    span: tok.span.merge(end),
+                })
+            }
+            TokenKind::Continue => {
+                let tok = self.advance();
+                let end = self.eat_optional_semicolon().unwrap_or(tok.span);
+                Ok(Stmt::Continue {
+                    span: tok.span.merge(end),
+                })
+            }
             _ => {
                 let expr = self.parse_expr(0)?;
                 if self.eat(&TokenKind::Eq) {

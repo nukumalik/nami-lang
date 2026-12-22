@@ -48,6 +48,9 @@ struct CGenerator {
     mutating_methods: HashSet<(String, String)>,
     scopes: Vec<HashMap<String, Type>>,
     arc_scopes: Vec<Vec<String>>,
+    arr_arc_scopes: Vec<Vec<(String, String)>>,
+    loop_arc_markers: Vec<usize>,
+    loop_continue_labels: Vec<Option<String>>,
     narrowed_non_null: HashSet<String>,
     in_main: bool,
     self_is_ptr: bool,
@@ -67,6 +70,9 @@ impl CGenerator {
             mutating_methods: HashSet::new(),
             scopes: Vec::new(),
             arc_scopes: Vec::new(),
+            arr_arc_scopes: Vec::new(),
+            loop_arc_markers: Vec::new(),
+            loop_continue_labels: Vec::new(),
             narrowed_non_null: HashSet::new(),
             in_main: false,
             self_is_ptr: false,
@@ -193,6 +199,7 @@ impl CGenerator {
         writeln!(self.out, "#include <stdint.h>").unwrap();
         writeln!(self.out, "#include <stdio.h>").unwrap();
         writeln!(self.out, "#include <stdlib.h>").unwrap();
+        writeln!(self.out, "#include <string.h>").unwrap();
         writeln!(self.out).unwrap();
 
         // Compile-time ARC string runtime (100% pure ISO C11; rc == NULL for static literals)
@@ -297,9 +304,11 @@ impl CGenerator {
         }
         for (arr_name, elem_ty) in &array_defs {
             let elem_c = c_type_name(elem_ty)?;
+            let opt_c = c_type_name(&Type::Nullable(Box::new(elem_ty.clone())))
+                .unwrap_or_else(|_| String::new());
             writeln!(
                 self.out,
-                "typedef struct {{ {elem_c}* data; int64_t length; }} {arr_name};"
+                "typedef struct {{ {elem_c}* data; int64_t length; int64_t cap; bool heap; }} {arr_name};"
             )
             .unwrap();
             writeln!(
@@ -307,6 +316,84 @@ impl CGenerator {
                 "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if (i < 0 || i >= a.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }} return a.data[i]; }}"
             )
             .unwrap();
+            writeln!(
+                self.out,
+                "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} a->data[a->length++] = val; }}"
+            )
+            .unwrap();
+            if !opt_c.is_empty() {
+                writeln!(
+                    self.out,
+                    "static inline {opt_c} {arr_name}_pop({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a->data[--a->length] }}; }}"
+                )
+                .unwrap();
+            }
+            writeln!(
+                self.out,
+                "static inline void {arr_name}_free({arr_name}* a) {{ if (a->heap && a->data) {{ free(a->data); a->data = NULL; a->cap = 0; a->heap = false; }} }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline bool {arr_name}_isEmpty({arr_name} a) {{ return a.length == 0; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline void {arr_name}_clear({arr_name}* a) {{ a->length = 0; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline void {arr_name}_reverse({arr_name}* a) {{ for (int64_t l = 0, r = a->length - 1; l < r; l++, r--) {{ {elem_c} tmp = a->data[l]; a->data[l] = a->data[r]; a->data[r] = tmp; }} }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} a->data[0] = val; a->length++; }}"
+            )
+            .unwrap();
+            if !opt_c.is_empty() {
+                writeln!(
+                    self.out,
+                    "static inline {opt_c} {arr_name}_first({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[0] }}; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline {opt_c} {arr_name}_last({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[a.length - 1] }}; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline {opt_c} {arr_name}_shift({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; {elem_c} first = a->data[0]; a->length--; if (a->length > 0) {{ memmove(a->data, a->data + 1, (size_t)a->length * sizeof({elem_c})); }} return ({opt_c}){{ .has_value = true, .value = first }}; }}"
+                )
+                .unwrap();
+            }
+            if matches!(elem_ty, Type::Int | Type::Float | Type::Bool | Type::String) {
+                let eq_expr = if *elem_ty == Type::String {
+                    "strcmp(a.data[i].ptr, val.ptr) == 0"
+                } else {
+                    "a.data[i] == val"
+                };
+                writeln!(
+                    self.out,
+                    "static inline bool {arr_name}_contains({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return true; }} return false; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline nami_opt_int_t {arr_name}_indexOf({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return (nami_opt_int_t){{ .has_value = true, .value = i }}; }} return (nami_opt_int_t){{ .has_value = false }}; }}"
+                )
+                .unwrap();
+            }
+            if *elem_ty == Type::String {
+                writeln!(
+                    self.out,
+                    "static nami_str_t {arr_name}_join({arr_name} a, nami_str_t sep) {{ if (a.length == 0) return nami_str_lit(\"\"); size_t slen = strlen(sep.ptr); size_t total = 1; for (int64_t i = 0; i < a.length; i++) {{ total += strlen(a.data[i].ptr); if (i > 0) total += slen; }} char* buf = (char*)malloc(total); int64_t* rc = (int64_t*)malloc(sizeof(int64_t)); if (!buf || !rc) {{ free(buf); free(rc); return nami_str_lit(\"\"); }} char* p = buf; for (int64_t i = 0; i < a.length; i++) {{ if (i > 0 && slen > 0) {{ memcpy(p, sep.ptr, slen); p += slen; }} size_t elen = strlen(a.data[i].ptr); memcpy(p, a.data[i].ptr, elen); p += elen; }} *p = '\\0'; *rc = 1;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return (nami_str_t){{ .ptr = buf, .rc = rc }}; }}"
+                )
+                .unwrap();
+            }
         }
         writeln!(self.out).unwrap();
 
@@ -601,6 +688,10 @@ impl CGenerator {
                         if final_ty == Type::String {
                             self.track_arc_var(name.clone());
                         }
+                        if *mutable && matches!(final_ty, Type::Array(_)) {
+                            let arr_c = c_type_name(&final_ty)?;
+                            self.track_arr_arc_var(name.clone(), arr_c);
+                        }
                         self.define(name.clone(), final_ty);
                     }
                     BindingPattern::Tuple(names) => {
@@ -797,10 +888,17 @@ impl CGenerator {
                 };
 
                 self.narrowed_non_null = saved_narrow;
+                let then_exits = then_returns || block_always_exits(then_block);
+                let else_exits = else_returns
+                    || match else_branch {
+                        Some(ElseBranch::Block(b)) => block_always_exits(b),
+                        Some(ElseBranch::If(s)) => stmt_always_exits(s),
+                        None => false,
+                    };
                 if let Some((var, is_eq_null)) = null_check {
-                    if then_returns && !else_returns && is_eq_null {
+                    if then_exits && !else_exits && is_eq_null {
                         self.narrowed_non_null.insert(var);
-                    } else if !then_returns && else_returns && !is_eq_null {
+                    } else if !then_exits && else_exits && !is_eq_null {
                         self.narrowed_non_null.insert(var);
                     }
                 }
@@ -815,10 +913,14 @@ impl CGenerator {
                 writeln!(self.out, "while ({cond_c}) {{").unwrap();
                 self.indent += 1;
                 self.push_scope();
+                self.loop_arc_markers.push(self.arc_scopes.len() - 1);
+                self.loop_continue_labels.push(None);
                 let body_returns = self.emit_block_stmts(body)?;
                 if !body_returns {
                     self.emit_top_scope_releases();
                 }
+                self.loop_continue_labels.pop();
+                self.loop_arc_markers.pop();
                 self.pop_scope();
                 self.indent -= 1;
                 self.write_indent();
@@ -851,6 +953,8 @@ impl CGenerator {
                 .unwrap();
                 self.indent += 1;
                 self.push_scope();
+                self.loop_arc_markers.push(self.arc_scopes.len() - 1);
+                self.loop_continue_labels.push(None);
                 let decl = format_var_decl(*mutable, &elem_ty, binding)?;
                 self.write_indent();
                 writeln!(self.out, "{decl} = {iter_c}.data[{idx_tmp}];").unwrap();
@@ -859,6 +963,8 @@ impl CGenerator {
                 if !body_returns {
                     self.emit_top_scope_releases();
                 }
+                self.loop_continue_labels.pop();
+                self.loop_arc_markers.pop();
                 self.pop_scope();
                 self.indent -= 1;
                 self.write_indent();
@@ -872,6 +978,7 @@ impl CGenerator {
                 body,
                 ..
             } => {
+                let cont_label = self.next_tmp("cont");
                 self.write_indent();
                 writeln!(self.out, "{{").unwrap();
                 self.indent += 1;
@@ -888,11 +995,17 @@ impl CGenerator {
                 writeln!(self.out, "while ({cond_c}) {{").unwrap();
                 self.indent += 1;
                 self.push_scope();
+                self.loop_arc_markers.push(self.arc_scopes.len() - 1);
+                self.loop_continue_labels.push(Some(cont_label.clone()));
                 let body_returns = self.emit_block_stmts(body)?;
                 if !body_returns {
                     self.emit_top_scope_releases();
                 }
+                self.loop_continue_labels.pop();
+                self.loop_arc_markers.pop();
                 self.pop_scope();
+                self.write_indent();
+                writeln!(self.out, "{cont_label}: ;").unwrap();
                 if let Some(upd_stmt) = update {
                     self.emit_stmt(upd_stmt)?;
                 }
@@ -904,6 +1017,22 @@ impl CGenerator {
                 self.indent -= 1;
                 self.write_indent();
                 writeln!(self.out, "}}").unwrap();
+                Ok(false)
+            }
+            Stmt::Break { .. } => {
+                self.emit_loop_releases();
+                self.write_indent();
+                writeln!(self.out, "break;").unwrap();
+                Ok(false)
+            }
+            Stmt::Continue { .. } => {
+                self.emit_loop_releases();
+                self.write_indent();
+                if let Some(Some(label)) = self.loop_continue_labels.last() {
+                    writeln!(self.out, "goto {label};").unwrap();
+                } else {
+                    writeln!(self.out, "continue;").unwrap();
+                }
                 Ok(false)
             }
             Stmt::Expr(expr) => {
@@ -987,14 +1116,16 @@ impl CGenerator {
                         let arr_c = c_type_name(exp)?;
                         let elem_c = c_type_name(elem_ty)?;
                         if elems.is_empty() {
-                            return Ok(format!("({arr_c}){{ .data = NULL, .length = INT64_C(0) }}"));
+                            return Ok(format!(
+                                "({arr_c}){{ .data = NULL, .length = INT64_C(0), .cap = INT64_C(0), .heap = false }}"
+                            ));
                         }
                         let mut rendered = Vec::with_capacity(elems.len());
                         for e in elems {
                             rendered.push(self.emit_expr_as(e, Some(elem_ty))?);
                         }
                         return Ok(format!(
-                            "({arr_c}){{ .data = ({elem_c}[]){{ {} }}, .length = INT64_C({}) }}",
+                            "({arr_c}){{ .data = ({elem_c}[]){{ {} }}, .length = INT64_C({}), .cap = INT64_C(0), .heap = false }}",
                             rendered.join(", "),
                             elems.len()
                         ));
@@ -1232,6 +1363,43 @@ impl CGenerator {
                 // Method call: `obj.method(args...)` -> `Type_method(obj, args...)` or `Type_method(&obj, args...)`
                 if let ExprKind::Member { object, property } = &callee.kind {
                     let obj_ty = self.infer_expr(object);
+                    if matches!(obj_ty, Type::Array(_))
+                        && matches!(
+                            property.as_str(),
+                            "push"
+                                | "pop"
+                                | "isEmpty"
+                                | "first"
+                                | "last"
+                                | "contains"
+                                | "indexOf"
+                                | "clear"
+                                | "shift"
+                                | "unshift"
+                                | "reverse"
+                                | "join"
+                        )
+                    {
+                        let arr_c = c_type_name(&obj_ty)?;
+                        let obj_c = self.emit_expr(object)?;
+                        return match property.as_str() {
+                            "push" | "unshift" => {
+                                let val_c = self.emit_expr(&args[0])?;
+                                Ok(format!("{arr_c}_{property}(&{obj_c}, {val_c})"))
+                            }
+                            "pop" | "shift" | "clear" | "reverse" => {
+                                Ok(format!("{arr_c}_{property}(&{obj_c})"))
+                            }
+                            "isEmpty" | "first" | "last" => {
+                                Ok(format!("{arr_c}_{property}({obj_c})"))
+                            }
+                            "contains" | "indexOf" | "join" => {
+                                let val_c = self.emit_expr(&args[0])?;
+                                Ok(format!("{arr_c}_{property}({obj_c}, {val_c})"))
+                            }
+                            _ => unreachable!(),
+                        };
+                    }
                     let recv_key = type_key(&obj_ty);
                     let is_mut = self
                         .mutating_methods
@@ -1391,6 +1559,18 @@ impl CGenerator {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Member { object, property } = &callee.kind {
                     let obj_ty = self.infer_expr(object);
+                    if let Type::Array(ref elem_ty) = obj_ty {
+                        match property.as_str() {
+                            "push" | "unshift" | "clear" | "reverse" => return Type::Void,
+                            "pop" | "shift" | "first" | "last" => {
+                                return Type::Nullable(elem_ty.clone());
+                            }
+                            "isEmpty" | "contains" => return Type::Bool,
+                            "indexOf" => return Type::Nullable(Box::new(Type::Int)),
+                            "join" => return Type::String,
+                            _ => {}
+                        }
+                    }
                     let recv_key = type_key(&obj_ty);
                     return self
                         .method_returns
@@ -1481,6 +1661,9 @@ impl CGenerator {
                         s
                     },
                     arc_scopes: self.arc_scopes.clone(),
+                    arr_arc_scopes: self.arr_arc_scopes.clone(),
+                    loop_arc_markers: self.loop_arc_markers.clone(),
+                    loop_continue_labels: self.loop_continue_labels.clone(),
                     narrowed_non_null: self.narrowed_non_null.clone(),
                     in_main: self.in_main,
                     self_is_ptr: self.self_is_ptr,
@@ -1588,16 +1771,24 @@ impl CGenerator {
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.arc_scopes.push(Vec::new());
+        self.arr_arc_scopes.push(Vec::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
         self.arc_scopes.pop();
+        self.arr_arc_scopes.pop();
     }
 
     fn track_arc_var(&mut self, name: String) {
         if let Some(scope) = self.arc_scopes.last_mut() {
             scope.push(name);
+        }
+    }
+
+    fn track_arr_arc_var(&mut self, name: String, arr_c_ty: String) {
+        if let Some(scope) = self.arr_arc_scopes.last_mut() {
+            scope.push((name, arr_c_ty));
         }
     }
 
@@ -1615,6 +1806,32 @@ impl CGenerator {
                 writeln!(self.out, "nami_str_release({v});").unwrap();
             }
         }
+        if let Some(arrs) = self.arr_arc_scopes.last().cloned() {
+            for (v, arr_ty) in arrs.iter().rev() {
+                self.write_indent();
+                writeln!(self.out, "{arr_ty}_free(&{v});").unwrap();
+            }
+        }
+    }
+
+    fn emit_loop_releases(&mut self) {
+        let Some(&marker) = self.loop_arc_markers.last() else {
+            return;
+        };
+        let scopes = self.arc_scopes.clone();
+        for scope in scopes[marker..].iter().rev() {
+            for v in scope.iter().rev() {
+                self.write_indent();
+                writeln!(self.out, "nami_str_release({v});").unwrap();
+            }
+        }
+        let arr_scopes = self.arr_arc_scopes.clone();
+        for scope in arr_scopes[marker..].iter().rev() {
+            for (v, arr_ty) in scope.iter().rev() {
+                self.write_indent();
+                writeln!(self.out, "{arr_ty}_free(&{v});").unwrap();
+            }
+        }
     }
 
     fn emit_all_releases(&mut self, skip_var: Option<&str>) {
@@ -1626,6 +1843,16 @@ impl CGenerator {
                 }
                 self.write_indent();
                 writeln!(self.out, "nami_str_release({v});").unwrap();
+            }
+        }
+        let arr_scopes = self.arr_arc_scopes.clone();
+        for scope in arr_scopes.iter().rev() {
+            for (v, arr_ty) in scope.iter().rev() {
+                if skip_var == Some(v.as_str()) {
+                    continue;
+                }
+                self.write_indent();
+                writeln!(self.out, "{arr_ty}_free(&{v});").unwrap();
             }
         }
     }
@@ -1702,6 +1929,27 @@ fn collect_stmt_array_types(
         _ => {}
     }
     Ok(())
+}
+
+fn block_always_exits(block: &Block) -> bool {
+    block.stmts.iter().any(stmt_always_exits)
+}
+
+fn stmt_always_exits(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+        Stmt::If {
+            then_block,
+            else_branch: Some(ElseBranch::Block(else_block)),
+            ..
+        } => block_always_exits(then_block) && block_always_exits(else_block),
+        Stmt::If {
+            then_block,
+            else_branch: Some(ElseBranch::If(else_if)),
+            ..
+        } => block_always_exits(then_block) && stmt_always_exits(else_if),
+        _ => false,
+    }
 }
 
 fn resolve_type(ty: &TypeExpr) -> Type {
@@ -2080,7 +2328,7 @@ function main(): void {
         let program = parse(src).unwrap();
         check(&program).unwrap();
         let c = emit_c(&program).unwrap();
-        assert!(c.contains("typedef struct { int64_t* data; int64_t length; } nami_arr_int_t;"));
+        assert!(c.contains("typedef struct { int64_t* data; int64_t length; int64_t cap; bool heap; } nami_arr_int_t;"));
         assert!(c.contains("nami_arr_int_t_get(nums, i)"));
         assert!(c.contains("for (int64_t _i_0 = 0; _i_0 < nums.length; _i_0++)"));
     }

@@ -134,6 +134,7 @@ pub struct TypeChecker {
     methods: HashMap<(String, String), MethodSig>,
     scopes: Vec<Scope>,
     current_return: Type,
+    loop_depth: usize,
     pub errors: Vec<TypeError>,
 }
 
@@ -179,6 +180,7 @@ impl TypeChecker {
             methods: HashMap::new(),
             scopes: Vec::new(),
             current_return: Type::Void,
+            loop_depth: 0,
             errors: Vec::new(),
         }
     }
@@ -715,18 +717,25 @@ impl TypeChecker {
                     }
                 };
 
-                // Restore outer scope, then apply post-if narrowing for early-return guards
+                // Restore outer scope, then apply post-if narrowing for early-return / break / continue guards
                 self.scopes = saved_scopes;
+                let then_exits = then_returns || block_always_exits(then_block);
+                let else_exits = else_returns
+                    || match else_branch {
+                        Some(ElseBranch::Block(b)) => block_always_exits(b),
+                        Some(ElseBranch::If(s)) => stmt_always_exits(s),
+                        None => false,
+                    };
                 if let Some((var, is_eq_null)) = null_check {
-                    if then_returns && !else_returns {
+                    if then_exits && !else_exits {
                         if is_eq_null {
-                            // `if (x == null) { return ...; }` => `x` is non-null afterwards
+                            // `if (x == null) { return/break/continue; }` => `x` is non-null afterwards
                             self.narrow_to_non_null(&var);
                         } else {
-                            // `if (err != null) { return ...; }` => `err` is null & unlocks guarded values
+                            // `if (err != null) { return/break/continue; }` => `err` is null & unlocks guarded values
                             self.narrow_to_null(&var);
                         }
-                    } else if !then_returns && else_returns {
+                    } else if !then_exits && else_exits {
                         if is_eq_null {
                             self.narrow_to_null(&var);
                         } else {
@@ -747,7 +756,9 @@ impl TypeChecker {
                         condition.span,
                     );
                 }
+                self.loop_depth += 1;
                 self.check_block(body);
+                self.loop_depth -= 1;
                 false
             }
             Stmt::ForOf {
@@ -779,7 +790,9 @@ impl TypeChecker {
                         narrowed_non_null: false,
                     },
                 );
+                self.loop_depth += 1;
                 self.check_block(body);
+                self.loop_depth -= 1;
                 self.pop_scope();
                 false
             }
@@ -806,8 +819,22 @@ impl TypeChecker {
                 if let Some(upd_stmt) = update {
                     self.check_stmt(upd_stmt);
                 }
+                self.loop_depth += 1;
                 self.check_block(body);
+                self.loop_depth -= 1;
                 self.pop_scope();
+                false
+            }
+            Stmt::Break { span } => {
+                if self.loop_depth == 0 {
+                    self.error("`break` can only be used inside a loop".to_string(), *span);
+                }
+                false
+            }
+            Stmt::Continue { span } => {
+                if self.loop_depth == 0 {
+                    self.error("`continue` can only be used inside a loop".to_string(), *span);
+                }
                 false
             }
             Stmt::Expr(expr) => {
@@ -1293,6 +1320,183 @@ impl TypeChecker {
                     if obj_ty == Type::Unknown {
                         return Type::Unknown;
                     }
+
+                    // Built-in dynamic array methods
+                    if let Type::Array(elem_ty) = &obj_ty
+                        && matches!(
+                            property.as_str(),
+                            "push"
+                                | "pop"
+                                | "isEmpty"
+                                | "first"
+                                | "last"
+                                | "contains"
+                                | "indexOf"
+                                | "clear"
+                                | "shift"
+                                | "unshift"
+                                | "reverse"
+                                | "join"
+                        )
+                    {
+                        let is_mutating = matches!(
+                            property.as_str(),
+                            "push" | "pop" | "clear" | "shift" | "unshift" | "reverse"
+                        );
+                        if is_mutating {
+                            match root_ident(object) {
+                                Some(var_name) => {
+                                    if let Some(binding) = self.lookup(var_name)
+                                        && !binding.mutable
+                                    {
+                                        self.error(
+                                            format!(
+                                                "cannot call mutating method `{property}` on `const` array `{var_name}`"
+                                            ),
+                                            expr.span,
+                                        );
+                                    }
+                                }
+                                None => {
+                                    self.error(
+                                        format!(
+                                            "cannot call mutating method `{property}` on a temporary array"
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                            }
+                        }
+                        match property.as_str() {
+                            "push" | "unshift" => {
+                                if args.len() != 1 {
+                                    self.error(
+                                        format!(
+                                            "array `{property}` expects 1 argument, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                    return Type::Void;
+                                }
+                                let actual =
+                                    self.check_expr_with_expected(&args[0], Some(elem_ty));
+                                if !is_assignable(&actual, elem_ty) {
+                                    self.error(
+                                        format!(
+                                            "array `{property}` argument mismatch: expected `{elem_ty}`, found `{actual}`"
+                                        ),
+                                        args[0].span,
+                                    );
+                                }
+                                return Type::Void;
+                            }
+                            "pop" | "shift" | "first" | "last" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "array `{property}` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Nullable(elem_ty.clone());
+                            }
+                            "isEmpty" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "array `isEmpty` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Bool;
+                            }
+                            "clear" | "reverse" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "array `{property}` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Void;
+                            }
+                            "contains" | "indexOf" => {
+                                if !matches!(
+                                    elem_ty.as_ref(),
+                                    Type::Int | Type::Float | Type::Bool | Type::String
+                                ) {
+                                    self.error(
+                                        format!(
+                                            "array `{property}` is only supported for primitive/string elements, found `{elem_ty}`"
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                if args.len() != 1 {
+                                    self.error(
+                                        format!(
+                                            "array `{property}` expects 1 argument, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                } else {
+                                    let actual =
+                                        self.check_expr_with_expected(&args[0], Some(elem_ty));
+                                    if !is_assignable(&actual, elem_ty) {
+                                        self.error(
+                                            format!(
+                                                "array `{property}` argument mismatch: expected `{elem_ty}`, found `{actual}`"
+                                            ),
+                                            args[0].span,
+                                        );
+                                    }
+                                }
+                                return if property == "contains" {
+                                    Type::Bool
+                                } else {
+                                    Type::Nullable(Box::new(Type::Int))
+                                };
+                            }
+                            "join" => {
+                                if **elem_ty != Type::String {
+                                    self.error(
+                                        format!(
+                                            "array `join` is currently supported only on `string[]`, found `{elem_ty}[]`"
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                if args.len() != 1 {
+                                    self.error(
+                                        format!("array `join` expects 1 argument, found {}", args.len()),
+                                        expr.span,
+                                    );
+                                } else {
+                                    let actual =
+                                        self.check_expr_with_expected(&args[0], Some(&Type::String));
+                                    if !is_assignable(&actual, &Type::String) {
+                                        self.error(
+                                            format!(
+                                                "array `join` separator must be `string`, found `{actual}`"
+                                            ),
+                                            args[0].span,
+                                        );
+                                    }
+                                }
+                                return Type::String;
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+
                     let recv_key = type_key(&obj_ty);
                     let Some(sig) = self.methods.get(&(recv_key.clone(), property.clone())).cloned() else {
                         self.error(
@@ -1653,6 +1857,7 @@ fn stmt_mutates_self(
                 || block_mutates_self(body, recv_key, mutating)
         }
         Stmt::Expr(e) => expr_mutates_self(e, recv_key, mutating),
+        Stmt::Break { .. } | Stmt::Continue { .. } => false,
     }
 }
 
@@ -1708,6 +1913,27 @@ fn format_tag(tag: &TagValue) -> String {
     match tag {
         TagValue::Bool(b) => b.to_string(),
         TagValue::String(s) => format!("\"{s}\""),
+    }
+}
+
+fn block_always_exits(block: &Block) -> bool {
+    block.stmts.iter().any(stmt_always_exits)
+}
+
+fn stmt_always_exits(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+        Stmt::If {
+            then_block,
+            else_branch: Some(ElseBranch::Block(else_block)),
+            ..
+        } => block_always_exits(then_block) && block_always_exits(else_block),
+        Stmt::If {
+            then_block,
+            else_branch: Some(ElseBranch::If(else_if)),
+            ..
+        } => block_always_exits(then_block) && stmt_always_exits(else_if),
+        _ => false,
     }
 }
 
@@ -2116,5 +2342,72 @@ function main(): void {
 "#;
         let errs = check_src(bad_const_idx).unwrap_err();
         assert!(errs[0].message.contains("deeply immutable"));
+    }
+
+    #[test]
+    fn checks_dynamic_arrays_and_break_continue() {
+        let ok = r#"
+function main(): void {
+  let nums: int[] = [1, 2]
+  nums.push(3)
+  const last = nums.pop() ?? 0
+  for (let i = 0; i < 10; i = i + 1) {
+    if (i == 2) {
+      continue
+    }
+    if (i == 5) {
+      break
+    }
+    println(i)
+  }
+  println(last)
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        let bad_push = r#"
+function main(): void {
+  const nums: int[] = [1, 2]
+  nums.push(3)
+}
+"#;
+        let errs = check_src(bad_push).unwrap_err();
+        assert!(errs[0].message.contains("mutating method"));
+
+        let bad_break = "function main(): void { break }";
+        let errs = check_src(bad_break).unwrap_err();
+        assert!(errs[0].message.contains("inside a loop"));
+    }
+
+    #[test]
+    fn checks_extended_array_methods() {
+        let ok = r#"
+function main(): void {
+  let nums: int[] = [1, 2, 3]
+  const empty = nums.isEmpty()
+  const f = nums.first() ?? 0
+  const l = nums.last() ?? 0
+  const has2 = nums.contains(2)
+  const idx = nums.indexOf(3) ?? -1
+  nums.unshift(0)
+  const s = nums.shift() ?? -1
+  nums.reverse()
+  nums.clear()
+  const tags: string[] = ["a", "b", "c"]
+  const joined = tags.join(", ")
+  println(`${empty} ${f} ${l} ${has2} ${idx} ${s} ${joined}`)
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        // `clear` on `const` must fail
+        let bad_clear = r#"
+function main(): void {
+  const nums: int[] = [1, 2]
+  nums.clear()
+}
+"#;
+        let errs = check_src(bad_clear).unwrap_err();
+        assert!(errs[0].message.contains("mutating method"));
     }
 }

@@ -30,6 +30,8 @@ pub enum TokenKind {
     Else,
     For,
     While,
+    Break,
+    Continue,
     Switch,
     Case,
     True,
@@ -482,6 +484,8 @@ impl<'a> Lexer<'a> {
             "else" => TokenKind::Else,
             "for" => TokenKind::For,
             "while" => TokenKind::While,
+            "break" => TokenKind::Break,
+            "continue" => TokenKind::Continue,
             "switch" => TokenKind::Switch,
             "case" => TokenKind::Case,
             "true" => TokenKind::True,
@@ -517,6 +521,8 @@ fn token_triggers_semi(kind: &TokenKind) -> bool {
             | TokenKind::Void
             | TokenKind::ErrorType
             | TokenKind::Return
+            | TokenKind::Break
+            | TokenKind::Continue
             | TokenKind::Question
             | TokenKind::RParen
             | TokenKind::RBracket
