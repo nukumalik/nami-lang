@@ -1,6 +1,6 @@
 # Benchmarks (v0.1)
 
-This document records reproducible head-to-head benchmarks comparing **Nami v0.1** against **C (GCC -O2)**, **Rust (`-O`)**, **Node.js v24**, and **Python 3.14**.
+This document records reproducible head-to-head benchmarks comparing **Nami v0.1** (commit `eaa401a`, single-allocation ARC) against **C (GCC -O2)**, **Rust (`-O`)**, **Node.js v24**, and **Python 3.14**.
 
 All benchmark source files are located in [`benchmarks/`](../benchmarks/).
 
@@ -29,11 +29,11 @@ Measures function call overhead and integer arithmetic. Expected output: `102334
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| **Nami v0.1** | **140.74 ms** | 133.81 ms | 107.9 ms | 15.6 KB | 1,836 KB | 1.00× |
-| C (GCC -O2) | 141.62 ms | 138.18 ms | 104.3 ms | 15.6 KB | 1,772 KB | 1.01× |
-| Rust (`-O`) | 229.62 ms | 223.84 ms | 129.8 ms | 4,387.8 KB | 2,348 KB | 1.63× slower |
-| Node.js v24 | 962.47 ms | 952.92 ms | — | — | 53,016 KB | 6.84× slower |
-| Python 3.14 | 10,152.82 ms | 10,152.82 ms | — | — | 9,752 KB | 72.14× slower |
+| **Nami v0.1** | **143.02 ms** | 138.12 ms | 113.1 ms | 15.6 KB | 1,772 KB | 1.00× |
+| C (GCC -O2) | 143.28 ms | 135.12 ms | 99.2 ms | 15.6 KB | 1,772 KB | 1.00× |
+| Rust (`-O`) | 231.58 ms | 226.65 ms | 109.2 ms | 4,387.8 KB | 2,236 KB | 1.62× slower |
+| Node.js v24 | 1,024.68 ms | 993.69 ms | — | — | 52,976 KB | 7.16× slower |
+| Python 3.14 | 9,336.54 ms | 9,336.54 ms | — | — | 9,564 KB | 65.28× slower |
 
 ### 2. Tight Numeric Loop — 100,000,000 Iterations
 
@@ -41,11 +41,11 @@ Computes `sum += (i * 3 + 1) % 97` for `i ∈ [0, 100_000_000)`. Expected output
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| Rust (`-O`) | 110.60 ms | 109.51 ms | 235.9 ms | 4,387.9 KB | 2,348 KB | 1.26× faster |
-| C (GCC -O2) | 122.64 ms | 120.24 ms | 110.4 ms | 15.6 KB | 1,772 KB | 1.14× faster |
-| **Nami v0.1** | **139.45 ms** | 128.64 ms | 115.0 ms | 15.6 KB | 1,836 KB | 1.00× |
-| Node.js v24 | 276.51 ms | 272.02 ms | — | — | 53,440 KB | 1.98× slower |
-| Python 3.14 | 9,515.91 ms | 9,515.91 ms | — | — | 9,812 KB | 68.24× slower |
+| Rust (`-O`) | 108.00 ms | 105.35 ms | 115.7 ms | 4,387.9 KB | 2,364 KB | 1.11× faster |
+| **Nami v0.1** | **119.43 ms** | 113.39 ms | 84.6 ms | 15.6 KB | 1,772 KB | 1.00× |
+| C (GCC -O2) | 121.23 ms | 115.96 ms | 79.9 ms | 15.6 KB | 1,768 KB | 1.02× slower |
+| Node.js v24 | 267.47 ms | 254.86 ms | — | — | 53,492 KB | 2.24× slower |
+| Python 3.14 | 9,542.42 ms | 9,542.42 ms | — | — | 9,828 KB | 79.90× slower |
 
 ### 3. Formatted String Stress Test (ARC) — 200,000 Iterations
 
@@ -53,25 +53,26 @@ In a 200,000-iteration loop, calls `makeGreeting("Nami", i)` which formats two s
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| **Nami v0.1 (single-alloc ARC)** | **35.12 ms** | 32.47 ms | 126.5 ms | 15.9 KB | 1,772 KB | 1.00× |
-| C (GCC -O2) | 37.59 ms | 36.17 ms | 80.9 ms | 15.8 KB | 1,832 KB | 1.07× slower |
-| Rust (`-O`) | 46.35 ms | 31.48 ms | 137.5 ms | 4,390.7 KB | 2,340 KB | 1.32× slower |
-| Python 3.14 | 66.37 ms | 59.37 ms | — | — | 9,784 KB | 1.89× slower |
-| Node.js v24 | 72.64 ms | 54.65 ms | — | — | 59,972 KB | 2.07× slower |
+| Rust (`-O`) | 28.18 ms | 27.28 ms | 122.8 ms | 4,390.7 KB | 2,368 KB | 1.27× faster |
+| **Nami v0.1 (single-alloc ARC)** | **35.67 ms** | 34.58 ms | 105.9 ms | 15.9 KB | 1,772 KB | 1.00× |
+| C (GCC -O2) | 37.41 ms | 36.35 ms | 80.8 ms | 15.8 KB | 1,772 KB | 1.05× slower |
+| Node.js v24 | 40.51 ms | 37.43 ms | — | — | 59,780 KB | 1.14× slower |
+| Python 3.14 | 65.86 ms | 59.85 ms | — | — | 9,828 KB | 1.85× slower |
 
 *(Before switching `nami_str_alloc` to a single `[int64_t rc][char bytes...]` allocation, Nami double-alloc ARC measured `40.60 ms` median / `38.20 ms` min.)*
 
 ## Key Takeaways
 
-- **Near-C / faster-than-C native speed out of the box:** Because Nami lowers to clean ISO C11 with stack value types, `fib(40)` ties GCC `-O2` directly (~141 ms), `sum_loop` stays within ~14% of C, and the 200K **single-allocation ARC** string benchmark (`35.12 ms`) beats hand-written `malloc`/`free` C (`37.59 ms`) while maintaining **zero leaks** (`ARC_LIVE=0` under `-DNAMI_ARC_DEBUG`).
-- **Tiny binaries & memory footprint:** Compiled Nami binaries are **15.6–15.9 KB** (dynamically linked to glibc) with **~1.8 MB** peak RSS — roughly **30× less memory** than Node.js v24 (53–60 MB RSS) and **5× less** than Python 3.14 (~9.8 MB RSS).
-- **Fast compilation:** End-to-end `nami build` (lex + parse + type check + C emit + GCC `-O2`) finishes in **108–127 ms** on these programs.
+- **True C-class native speed:** Because Nami lowers to clean ISO C11 with stack value types, `fib(40)` (`143.02 ms`) and `sum_loop` (`119.43 ms`) tie GCC `-O2` directly, and the 200K **single-allocation ARC** string benchmark (`35.67 ms`) slightly beats hand-written `malloc`/`free` C (`37.41 ms`) while maintaining **zero leaks** (`ARC_LIVE=0` under `-DNAMI_ARC_DEBUG`).
+- **Tiny binaries & memory footprint:** Compiled Nami binaries are **15.6–15.9 KB** (dynamically linked to glibc) with **1.77 MB** peak RSS — roughly **30–34× less memory** than Node.js v24 (53–60 MB RSS) and **5.5× less** than Python 3.14 (~9.8 MB RSS).
+- **Fast compilation:** End-to-end `nami build` (lex + parse + type check + C emit + GCC `-O2`) finishes in **85–113 ms** on these programs.
 
 ## Notes & Caveats
 
 - These are micro-benchmarks, not full-application benchmarks.
-- Rust binaries include the statically linked Rust standard library (hence ~4.4 MB vs 15.6 KB for glibc-linked C/Nami); `rustc -C opt-level=3` or `strip` would reduce Rust time/size further.
+- Rust binaries include the statically linked Rust standard library (hence ~4.4 MB vs 15.6 KB for glibc-linked C/Nami); `rustc -C opt-level=3` or `strip` would reduce Rust size further.
 - Nami's `nami_str_alloc` uses a single `malloc` layout (`[int64_t rc][char bytes...]`) so `nami_format`, `nami_str_concat`, and `join` allocate and free once per heap string.
+- Rust's `format!` avoids `vsnprintf` format-string parsing overhead, which accounts for its edge on `strings` (`28.18 ms` vs `35.67 ms`).
 
 ## How to Reproduce
 
