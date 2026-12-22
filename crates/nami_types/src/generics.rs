@@ -260,6 +260,7 @@ impl Monomorphizer {
                     self.concrete_structs.insert(mangled.clone(), field_tys);
                     self.generated_types.push(TypeDecl {
                         exported: td.exported,
+                        is_ref: td.is_ref,
                         name: mangled.clone(),
                         type_params: Vec::new(),
                         fields,
@@ -273,6 +274,10 @@ impl Monomorphizer {
             }
             TypeKind::Nullable(inner) => TypeExpr {
                 kind: TypeKind::Nullable(Box::new(self.rewrite_type(inner, subst))),
+                span: ty.span,
+            },
+            TypeKind::Weak(inner) => TypeExpr {
+                kind: TypeKind::Weak(Box::new(self.rewrite_type(inner, subst))),
                 span: ty.span,
             },
             TypeKind::Array(inner) => TypeExpr {
@@ -716,6 +721,9 @@ fn unify_type(param: &TypeKind, actual: &Type, out: &mut HashMap<String, Type>) 
         (TypeKind::Nullable(p_inner), Type::Nullable(a_inner)) => {
             unify_type(&p_inner.kind, a_inner, out);
         }
+        (TypeKind::Weak(p_inner), Type::Weak(a_inner)) => {
+            unify_type(&p_inner.kind, a_inner, out);
+        }
         (TypeKind::Map(pk, pv), Type::Map(ak, av)) => {
             unify_type(&pk.kind, ak, out);
             unify_type(&pv.kind, av, out);
@@ -773,6 +781,7 @@ fn type_to_expr(ty: &Type, span: Span) -> TypeExpr {
         Type::Error => TypeKind::Error,
         Type::Named(n) => TypeKind::Named(n.clone()),
         Type::Nullable(inner) => TypeKind::Nullable(Box::new(type_to_expr(inner, span))),
+        Type::Weak(inner) => TypeKind::Weak(Box::new(type_to_expr(inner, span))),
         Type::Array(inner) => TypeKind::Array(Box::new(type_to_expr(inner, span))),
         Type::Map(k, v) => TypeKind::Map(
             Box::new(type_to_expr(k, span)),

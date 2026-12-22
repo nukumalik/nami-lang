@@ -80,6 +80,7 @@ pub struct TypeParam {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
     pub exported: bool,
+    pub is_ref: bool,
     pub name: String,
     pub type_params: Vec<TypeParam>,
     pub fields: Vec<StructField>,
@@ -131,6 +132,7 @@ pub enum TypeKind {
     Named(String),
     Generic(String, Vec<TypeExpr>),
     Nullable(Box<TypeExpr>),
+    Weak(Box<TypeExpr>),
     Array(Box<TypeExpr>),
     Map(Box<TypeExpr>, Box<TypeExpr>),
     Tuple(Vec<TypeExpr>),

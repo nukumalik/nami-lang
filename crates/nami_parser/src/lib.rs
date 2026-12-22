@@ -126,7 +126,11 @@ impl Parser {
         let exported = self.eat(&TokenKind::Export);
         match &self.peek().kind {
             TokenKind::Function => Ok(Item::Function(self.parse_function(exported)?)),
-            TokenKind::Type => self.parse_type_or_union(exported),
+            TokenKind::Ref => {
+                let ref_tok = self.advance();
+                self.parse_type_or_union(exported, Some(ref_tok.span))
+            }
+            TokenKind::Type => self.parse_type_or_union(exported, None),
             TokenKind::Interface => Ok(Item::InterfaceDecl(self.parse_interface(exported)?)),
             other => Err(ParseError {
                 message: format!("expected top-level declaration, found {:?}", other),
@@ -268,15 +272,27 @@ impl Parser {
         Ok(params)
     }
 
-    fn parse_type_or_union(&mut self, exported: bool) -> Result<Item, ParseError> {
+    fn parse_type_or_union(
+        &mut self,
+        exported: bool,
+        ref_span: Option<Span>,
+    ) -> Result<Item, ParseError> {
         let kw = self.expect(&TokenKind::Type, "`type`")?;
+        let is_ref = ref_span.is_some();
+        let decl_start = ref_span.unwrap_or(kw.span);
         let (name, _) = self.expect_ident("type name")?;
         let type_params = self.parse_type_params()?;
         self.expect(&TokenKind::Eq, "`=`")?;
 
         // Leading `|` always indicates a discriminated union declaration
         if self.eat(&TokenKind::Pipe) {
-            return self.parse_union_variants(exported, kw.span, name);
+            if is_ref {
+                return Err(ParseError {
+                    message: "`ref type` is only supported for struct types, not unions".to_string(),
+                    span: decl_start.merge(kw.span),
+                });
+            }
+            return self.parse_union_variants(exported, decl_start, name);
         }
 
         // Peek inside `{ ... }` by parsing fields/tags cleanly:
@@ -344,6 +360,12 @@ impl Parser {
 
         let close = self.expect(&TokenKind::RBrace, "`}`")?;
         if let Some((tag_field, tag_value)) = union_tag {
+            if is_ref {
+                return Err(ParseError {
+                    message: "`ref type` is only supported for struct types, not unions".to_string(),
+                    span: decl_start.merge(close.span),
+                });
+            }
             let mut variants = vec![UnionVariant {
                 tag_field,
                 tag_value,
@@ -362,15 +384,16 @@ impl Parser {
                 exported,
                 name,
                 variants,
-                span: kw.span.merge(end_span),
+                span: decl_start.merge(end_span),
             }))
         } else {
             Ok(Item::TypeDecl(TypeDecl {
                 exported,
+                is_ref,
                 name,
                 type_params,
                 fields: struct_fields,
-                span: kw.span.merge(close.span),
+                span: decl_start.merge(close.span),
             }))
         }
     }
@@ -564,6 +587,19 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Result<TypeExpr, ParseError> {
+        if matches!(self.peek().kind, TokenKind::Weak) {
+            let weak_tok = self.advance();
+            let inner = self.parse_type()?;
+            let span = weak_tok.span.merge(inner.span);
+            let target = match inner.kind {
+                TypeKind::Nullable(t) => *t,
+                _ => inner,
+            };
+            return Ok(TypeExpr {
+                kind: TypeKind::Weak(Box::new(target)),
+                span,
+            });
+        }
         let tok = self.advance();
         let mut ty = match tok.kind {
             TokenKind::Int => TypeExpr {

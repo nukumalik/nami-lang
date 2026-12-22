@@ -61,6 +61,20 @@ In a 200,000-iteration loop, calls `makeGreeting("Nami", i)` which formats two s
 
 *(Before switching `nami_str_alloc` to a single `[int64_t rc][char bytes...]` allocation, Nami double-alloc ARC measured `40.60 ms` median / `38.20 ms` min.)*
 
+### 4. Cyclic Reference Graph (`ref type` + `weak`) — 1,000,000 Iterations
+
+In a 1,000,000-iteration loop, allocates a `parent`/`child` pair where `parent.child` holds a strong reference and `child.parent` holds a `weak` reference, upgrades `child.parent` to read `id`, accumulates a checksum, and tears down both nodes deterministically. Expected output: `499999500000`.
+
+| Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
+|---|---:|---:|---:|---:|---:|---:|
+| C (GCC -O2)* | 0.57 ms | 0.49 ms | 88.4 ms | 15.7 KB | 1,772 KB | 31.4× faster* |
+| **Nami (`ref type` + `weak`)** | **17.90 ms** | 17.23 ms | 114.5 ms | 15.9 KB | 1,772 KB | 1.00× |
+| Rust (`Rc<RefCell>` + `Weak`) | 29.72 ms | 27.68 ms | 141.8 ms | 4,390.0 KB | 2,364 KB | 1.66× slower |
+| Python 3.14 (`weakref.ref`) | 508.94 ms | 491.98 ms | — | — | 10,032 KB | 28.43× slower |
+| Node.js v24 (`WeakRef`) | 1,260.77 ms | 1,031.34 ms | — | — | 259,440 KB | 70.43× slower |
+
+*\*Note: In `benchmarks/ref_weak.c`, GCC `-O2` proves the hand-written `malloc`/`free` nodes do not escape and elides the heap allocations entirely (folding the loop). Nami executes all 2,000,000 real heap allocations/deallocations (verified `ARC_LIVE=0` under `-DNAMI_ARC_DEBUG`) and still beats Rust `Rc<RefCell<Node>>` + `Weak` by **1.66×** and Node.js `WeakRef` by **70×** while using **146× less RAM** than Node.js (1.77 MB vs 259 MB RSS).*
+
 ## Key Takeaways
 
 - **True C-class native speed:** Because Nami lowers to clean ISO C11 with stack value types, `fib(40)` (`143.02 ms`) and `sum_loop` (`119.43 ms`) tie GCC `-O2` directly, and the 200K **single-allocation ARC** string benchmark (`35.67 ms`) slightly beats hand-written `malloc`/`free` C (`37.41 ms`) while maintaining **zero leaks** (`ARC_LIVE=0` under `-DNAMI_ARC_DEBUG`).

@@ -22,6 +22,7 @@ pub enum Type {
     Null,
     Named(String),
     Nullable(Box<Type>),
+    Weak(Box<Type>),
     Array(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
@@ -42,6 +43,7 @@ impl fmt::Display for Type {
             Type::Null => write!(f, "null"),
             Type::Named(name) => write!(f, "{name}"),
             Type::Nullable(inner) => write!(f, "{inner}?"),
+            Type::Weak(inner) => write!(f, "weak {inner}?"),
             Type::Array(inner) => write!(f, "{inner}[]"),
             Type::Map(k, v) => write!(f, "Map<{k}, {v}>"),
             Type::Tuple(elems) => {
@@ -56,12 +58,12 @@ impl fmt::Display for Type {
 
 impl Type {
     pub fn is_nullable(&self) -> bool {
-        matches!(self, Type::Nullable(_) | Type::Null)
+        matches!(self, Type::Nullable(_) | Type::Weak(_) | Type::Null)
     }
 
     pub fn unwrap_nullable(&self) -> Type {
         match self {
-            Type::Nullable(inner) => (**inner).clone(),
+            Type::Nullable(inner) | Type::Weak(inner) => (**inner).clone(),
             other => other.clone(),
         }
     }
@@ -149,6 +151,7 @@ pub struct InterfaceInfo {
 
 pub struct TypeChecker {
     structs: HashMap<String, Vec<StructFieldInfo>>,
+    ref_types: HashSet<String>,
     unions: HashMap<String, UnionInfo>,
     interfaces: HashMap<String, InterfaceInfo>,
     functions: HashMap<String, FnSig>,
@@ -163,6 +166,7 @@ pub struct TypeChecker {
 #[derive(Debug, Clone)]
 pub struct TypedProgram {
     pub structs: HashMap<String, Vec<StructFieldInfo>>,
+    pub ref_types: HashSet<String>,
     pub unions: HashMap<String, UnionInfo>,
     pub interfaces: HashMap<String, InterfaceInfo>,
     pub functions: HashMap<String, FnSig>,
@@ -177,6 +181,7 @@ pub fn check_typed(program: &Program) -> Result<TypedProgram, Vec<TypeError>> {
     if checker.errors.is_empty() {
         Ok(TypedProgram {
             structs: checker.structs,
+            ref_types: checker.ref_types,
             unions: checker.unions,
             interfaces: checker.interfaces,
             functions: checker.functions,
@@ -253,6 +258,7 @@ impl TypeChecker {
 
         Self {
             structs: HashMap::new(),
+            ref_types: HashSet::new(),
             unions: HashMap::new(),
             interfaces: HashMap::new(),
             functions,
@@ -317,7 +323,9 @@ impl TypeChecker {
                             continue;
                         }
                         let base = resolve_type(&f.ty);
-                        let final_ty = if f.optional && !matches!(base, Type::Nullable(_)) {
+                        let final_ty = if f.optional
+                            && !matches!(base, Type::Nullable(_) | Type::Weak(_))
+                        {
                             Type::Nullable(Box::new(base))
                         } else {
                             base
@@ -327,6 +335,9 @@ impl TypeChecker {
                             ty: final_ty,
                             immutable: f.immutable,
                         });
+                    }
+                    if td.is_ref {
+                        self.ref_types.insert(td.name.clone());
                     }
                     self.structs.insert(td.name.clone(), fields);
                 }
@@ -443,6 +454,38 @@ impl TypeChecker {
             }
         }
 
+        // Pass 1c: validate that every `weak T?` refers to a declared `ref type`
+        for (idx, item) in program.items.iter().enumerate() {
+            self.current_item = Some(idx);
+            match item {
+                Item::TypeDecl(td) => {
+                    for f in &td.fields {
+                        let fty = resolve_type(&f.ty);
+                        self.validate_weak_type(&fty, f.ty.span);
+                    }
+                }
+                Item::UnionDecl(ud) => {
+                    for v in &ud.variants {
+                        for (_, fty_expr) in &v.fields {
+                            let fty = resolve_type(fty_expr);
+                            self.validate_weak_type(&fty, fty_expr.span);
+                        }
+                    }
+                }
+                Item::Function(func) => {
+                    for p in &func.params {
+                        let pty = resolve_type(&p.ty);
+                        self.validate_weak_type(&pty, p.ty.span);
+                    }
+                    if let Some(rt) = &func.return_type {
+                        let rty = resolve_type(rt);
+                        self.validate_weak_type(&rty, rt.span);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // Pass 2: type-check function & method bodies
         for (idx, item) in program.items.iter().enumerate() {
             self.current_item = Some(idx);
@@ -536,7 +579,11 @@ impl TypeChecker {
                 value,
                 span,
             } => {
-                let expected_opt = ty.as_ref().map(resolve_type);
+                let expected_opt = ty.as_ref().map(|t| {
+                    let resolved = resolve_type(t);
+                    self.validate_weak_type(&resolved, t.span);
+                    resolved
+                });
                 let val_ty = self.check_expr_with_expected(value, expected_opt.as_ref());
                 match pattern {
                     BindingPattern::Ident(name) => {
@@ -1157,7 +1204,9 @@ impl TypeChecker {
             }
 
             for field in &fields {
-                if !provided.contains_key(&field.name) && !matches!(field.ty, Type::Nullable(_)) {
+                if !provided.contains_key(&field.name)
+                    && !matches!(field.ty, Type::Nullable(_) | Type::Weak(_))
+                {
                     self.error(
                         format!(
                             "missing required field `{}: {}` in `{struct_name}` literal",
@@ -2145,7 +2194,7 @@ impl TypeChecker {
             ExprKind::OptionalMember { object, property } => {
                 let obj_ty = self.check_expr(object);
                 let inner_ty = match obj_ty {
-                    Type::Nullable(inner) => *inner,
+                    Type::Nullable(inner) | Type::Weak(inner) => *inner,
                     Type::Unknown => return Type::Unknown,
                     other => {
                         self.error(
@@ -2185,7 +2234,7 @@ impl TypeChecker {
                     }
                 };
                 // Auto-flatten: `User?.email` (where `email?: string`) becomes `string?`, not `string??`
-                if matches!(field_ty, Type::Nullable(_)) {
+                if matches!(field_ty, Type::Nullable(_) | Type::Weak(_)) {
                     field_ty
                 } else {
                     Type::Nullable(Box::new(field_ty))
@@ -2423,6 +2472,32 @@ impl TypeChecker {
         Ok(())
     }
 
+    fn validate_weak_type(&mut self, ty: &Type, span: Span) {
+        match ty {
+            Type::Weak(inner) => {
+                if !matches!(inner.as_ref(), Type::Named(name) if self.ref_types.contains(name)) {
+                    self.error(
+                        format!(
+                            "`weak` references are only supported for `ref type` (got `weak {inner}?`)"
+                        ),
+                        span,
+                    );
+                }
+            }
+            Type::Nullable(inner) | Type::Array(inner) => self.validate_weak_type(inner, span),
+            Type::Map(k, v) => {
+                self.validate_weak_type(k, span);
+                self.validate_weak_type(v, span);
+            }
+            Type::Tuple(elems) => {
+                for e in elems {
+                    self.validate_weak_type(e, span);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn error(&mut self, message: String, span: Span) {
         self.errors.push(TypeError {
             message,
@@ -2651,6 +2726,7 @@ pub fn resolve_type(ty: &TypeExpr) -> Type {
             Type::Named(format!("{name}__{}", parts.join("__")))
         }
         TypeKind::Nullable(inner) => Type::Nullable(Box::new(resolve_type(inner))),
+        TypeKind::Weak(inner) => Type::Weak(Box::new(resolve_type(inner))),
         TypeKind::Array(inner) => Type::Array(Box::new(resolve_type(inner))),
         TypeKind::Map(k, v) => {
             Type::Map(Box::new(resolve_type(k)), Box::new(resolve_type(v)))
@@ -2667,8 +2743,12 @@ fn is_assignable(actual: &Type, expected: &Type) -> bool {
         return true;
     }
     match (actual, expected) {
-        (Type::Null, Type::Nullable(_)) => true,
+        (Type::Null, Type::Nullable(_)) | (Type::Null, Type::Weak(_)) => true,
+        (Type::Weak(a), Type::Nullable(b)) if a == b => true,
         (other, Type::Nullable(inner)) => is_assignable(other, inner),
+        (Type::Weak(a), Type::Weak(b)) => a == b,
+        (Type::Nullable(a), Type::Weak(b)) if a == b => true,
+        (other, Type::Weak(inner)) if other == inner.as_ref() => true,
         (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
             a.iter().zip(b.iter()).all(|(x, y)| is_assignable(x, y))
         }
@@ -3397,5 +3477,57 @@ function main(): void {
         let parsed_bad = nami_parser::parse(bad_bound).expect("parse bad");
         let err = monomorphize(&parsed_bad).expect_err("should fail bound check");
         assert!(err[0].message.contains("does not satisfy bound `Named`"));
+    }
+
+    #[test]
+    fn checks_ref_type_and_weak_references() {
+        let ok_src = r#"
+ref type Node = {
+  name: string,
+  child?: Node,
+  parent?: weak Node
+}
+
+function main(): void {
+  let parent: Node = { name: "root" }
+  let child: Node = { name: "leaf", parent: parent }
+  parent.child = child
+  const pName = child.parent?.name ?? "gone"
+  println(pName)
+  const up: Node? = child.parent
+  if (up != null) {
+    println(up.name)
+  }
+}
+"#;
+        let program = parse(ok_src).unwrap();
+        assert!(check(&program).is_ok(), "{:?}", check(&program));
+
+        let bad_val_weak = r#"
+type Point = { x: int, y: int }
+function main(): void {
+  const p: weak Point? = null
+}
+"#;
+        let program = parse(bad_val_weak).unwrap();
+        let errs = check(&program).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("`weak` references are only supported for `ref type`")),
+            "unexpected errors: {errs:?}"
+        );
+
+        let bad_prim_weak = r#"
+function main(): void {
+  const w: weak int? = null
+}
+"#;
+        let program = parse(bad_prim_weak).unwrap();
+        let errs = check(&program).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("`weak` references are only supported for `ref type`")),
+            "unexpected errors: {errs:?}"
+        );
     }
 }
