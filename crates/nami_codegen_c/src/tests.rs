@@ -42,7 +42,7 @@ function main(): void {
     assert!(c.contains("const nami_str_t msg = nami_str_lit(\"halo\\nnami\");"));
     assert!(c.contains("printf(\"%s\\n\", (msg).ptr);"));
     assert!(c.contains("printf(\"%s\\n\", (ok) ? \"true\" : \"false\");"));
-    assert!(c.contains("printf(\"%g\\n\", pi);"));
+    assert!(c.contains("printf(\"%g\\n\", (double)(pi));"));
 }
 
 #[test]
@@ -109,7 +109,7 @@ function main(): void {
     let c = emit_c(&program).unwrap();
     assert!(c.contains("((int64_t)(3.9))"));
     assert!(c.contains("nami_opt_float_or(toFloat(nami_str_lit(\"3.5\")), 0.0)"));
-    assert!(c.contains("nami_i64_to_str(i)"));
+    assert!(c.contains("nami_i64_to_str((int64_t)(i))"));
     assert!(c.contains("((nami_str_lit(\"hi\")).ptr[0] != '\\0')"));
 }
 
@@ -690,5 +690,186 @@ test "failing test" {
     assert!(stdout.contains("PASS passing test"), "stdout: {stdout}");
     assert!(stdout.contains("1 passed, 1 failed"), "stdout: {stdout}");
     assert!(stderr.contains("FAIL failing test"), "stderr: {stderr}");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn fixed_width_numeric_types_run_and_convert() {
+    let src = r#"
+function main(): void {
+  const a: i32 = 42
+  const b: i32 = 8
+  const sum: i32 = a + b
+  const byte: u8 = 255
+  const f: f32 = 1.5
+  const g: f32 = 2.0
+  const prod: f32 = f * g
+  const wide: int = toInt(sum)
+  const back: i32 = toI32(wide)
+  const clamped: u8 = toU8(200)
+  const f32val: f32 = toF32(prod)
+  println(back)
+  println(byte)
+  println(clamped)
+  println(f32val)
+  println(`sum=${sum} byte=${byte} prod=${prod}`)
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+    assert!(c.contains("int32_t"));
+    assert!(c.contains("uint8_t"));
+    assert!(c.contains("float"));
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_v03_num_{pid}.c");
+    let bin_path = format!("/tmp/nami_v03_num_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for numeric types");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "50\n255\n200\n3\nsum=50 byte=255 prod=3\n");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn fixed_width_numeric_mismatch_is_rejected() {
+    let src = r#"
+function main(): void {
+  const a: i32 = 10
+  const b: int = 20
+  const c = a + b
+  println(c)
+}
+"#;
+    let program = parse(src).unwrap();
+    assert!(check(&program).is_err());
+}
+
+#[test]
+fn http_get_and_post_compile_and_report_errors_cleanly() {
+    let src = r#"
+function main(): void {
+  const [body, err] = httpGet("ftp://invalid.local/test")
+  if (err != null) {
+    println("get-err")
+  } else {
+    println(body)
+  }
+  const [postBody, postErr] = httpPost("ftp://invalid.local/test", "{}", "application/json")
+  if (postErr != null) {
+    println("post-err")
+  } else {
+    println(postBody)
+  }
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+    assert!(c.contains("httpGet("));
+    assert!(c.contains("httpPost("));
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_v03_http_{pid}.c");
+    let bin_path = format!("/tmp/nami_v03_http_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for http runtime");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "get-err\npost-err\n");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn first_class_closures_capture_pass_return_with_zero_leaks() {
+    let src = r#"
+function apply(f: (int) => int, x: int): int {
+  return f(x)
+}
+
+function makeAdder(base: int): (int) => int {
+  const adder = (x: int): int => {
+    return base + x
+  }
+  return adder
+}
+
+function main(): void {
+  const doubleFn: (int) => int = (x: int) => x * 2
+  println(doubleFn(21))
+  println(apply(doubleFn, 5))
+
+  const prefix = `hi-`
+  const greeter = (name: string): string => `${prefix}${name}`
+  println(greeter("nami"))
+
+  const add10 = makeAdder(10)
+  println(add10(32))
+  println(apply(add10, 7))
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+    assert!(c.contains("_nami_clos_fn_"));
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_v03_clos_{pid}.c");
+    let bin_path = format!("/tmp/nami_v03_clos_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for closures:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "42\n10\nhi-nami\n42\n17\n");
     assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
 }

@@ -157,7 +157,10 @@ pub(crate) fn collect_stmt_composite_types(
 pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
     match ty {
         Type::Int => Ok("int64_t".to_string()),
+        Type::I32 => Ok("int32_t".to_string()),
+        Type::U8 => Ok("uint8_t".to_string()),
         Type::Float => Ok("double".to_string()),
+        Type::F32 => Ok("float".to_string()),
         Type::Bool => Ok("bool".to_string()),
         Type::String => Ok("nami_str_t".to_string()),
         Type::Void => Ok("void".to_string()),
@@ -177,7 +180,10 @@ pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
         },
         Type::Nullable(inner) => match inner.as_ref() {
             Type::Int => Ok("nami_opt_int_t".to_string()),
+            Type::I32 => Ok("nami_opt_i32_t".to_string()),
+            Type::U8 => Ok("nami_opt_u8_t".to_string()),
             Type::Float => Ok("nami_opt_float_t".to_string()),
+            Type::F32 => Ok("nami_opt_f32_t".to_string()),
             Type::Bool => Ok("nami_opt_bool_t".to_string()),
             Type::String => Ok("nami_opt_string_t".to_string()),
             Type::Error => Ok("nami_opt_error_t".to_string()),
@@ -194,6 +200,7 @@ pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
             }
             Ok(format!("nami_tuple_{}_t", parts.join("_")))
         }
+        Type::Fn(_, _) => Ok(format!("nami_{}_t", c_mangle_part(ty)?)),
         other => Err(CodegenError {
             message: format!("C codegen does not support type `{other}` yet"),
         }),
@@ -203,7 +210,10 @@ pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
 pub(crate) fn c_zero_value(ty: &Type) -> Result<String, CodegenError> {
     match ty {
         Type::Int => Ok("INT64_C(0)".to_string()),
+        Type::I32 => Ok("INT32_C(0)".to_string()),
+        Type::U8 => Ok("UINT8_C(0)".to_string()),
         Type::Float => Ok("0.0".to_string()),
+        Type::F32 => Ok("0.0f".to_string()),
         Type::Bool => Ok("false".to_string()),
         Type::String => Ok("nami_str_lit(\"\")".to_string()),
         Type::Weak(_) => Ok(format!("({}){{ .ptr = NULL }}", c_type_name(ty)?)),
@@ -217,6 +227,10 @@ pub(crate) fn c_zero_value(ty: &Type) -> Result<String, CodegenError> {
             c_type_name(ty)?
         )),
         Type::Named(name) => Ok(format!("({name}){{ 0 }}")),
+        Type::Fn(_, _) => Ok(format!(
+            "({}){{ .call = NULL, .env = NULL, .drop = NULL }}",
+            c_type_name(ty)?
+        )),
         other => Err(CodegenError {
             message: format!("cannot synthesize zero value for `{other}`"),
         }),
@@ -226,15 +240,31 @@ pub(crate) fn c_zero_value(ty: &Type) -> Result<String, CodegenError> {
 pub(crate) fn c_mangle_part(ty: &Type) -> Result<String, CodegenError> {
     match ty {
         Type::Int => Ok("int".to_string()),
+        Type::I32 => Ok("i32".to_string()),
+        Type::U8 => Ok("u8".to_string()),
         Type::Float => Ok("float".to_string()),
+        Type::F32 => Ok("f32".to_string()),
         Type::Bool => Ok("bool".to_string()),
         Type::String => Ok("string".to_string()),
+        Type::Void => Ok("void".to_string()),
         Type::Error => Ok("error".to_string()),
         Type::Named(name) => Ok(name.clone()),
         Type::Weak(inner) => Ok(format!("weak_{}", c_mangle_part(inner)?)),
         Type::Nullable(inner) => Ok(format!("opt_{}", c_mangle_part(inner)?)),
         Type::Array(inner) => Ok(format!("arr_{}", c_mangle_part(inner)?)),
         Type::Map(k, v) => Ok(format!("map_{}_{}", c_mangle_part(k)?, c_mangle_part(v)?)),
+        Type::Fn(params, ret) => {
+            let mut parts = Vec::with_capacity(params.len());
+            for p in params {
+                parts.push(c_mangle_part(p)?);
+            }
+            let p_str = if parts.is_empty() {
+                "void".to_string()
+            } else {
+                parts.join("_")
+            };
+            Ok(format!("fn_{p_str}_to_{}", c_mangle_part(ret)?))
+        }
         other => Err(CodegenError {
             message: format!("unsupported tuple element type `{other}`"),
         }),
@@ -252,11 +282,16 @@ pub(crate) fn c_fn_name(name: &str) -> String {
             | "fileExists"
             | "removeFile"
             | "cwd"
+            | "httpGet"
+            | "httpPost"
             | "parseJSON"
             | "toJSON"
             | "exit"
             | "toInt"
+            | "toI32"
+            | "toU8"
             | "toFloat"
+            | "toF32"
             | "toString"
             | "toBool"
             | "Error"

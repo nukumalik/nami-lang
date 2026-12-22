@@ -5,6 +5,7 @@ mod arc;
 mod builtin_scan;
 mod expr;
 mod helpers;
+mod http_runtime;
 mod json_runtime;
 mod runtime;
 mod stmt;
@@ -76,6 +77,10 @@ struct CGenerator {
     iface_vtables_emitted: BTreeSet<(String, String)>,
     vtable_buf: String,
     extra_array_defs: Vec<(String, Type)>,
+    fn_types_seen: BTreeSet<String>,
+    fn_types: Vec<(String, Vec<Type>, Type)>,
+    closure_buf: String,
+    closure_counter: usize,
     fn_returns: HashMap<String, Type>,
     fn_params: HashMap<String, Vec<Type>>,
     method_returns: HashMap<(String, String), Type>,
@@ -105,6 +110,10 @@ impl CGenerator {
             iface_vtables_emitted: BTreeSet::new(),
             vtable_buf: String::new(),
             extra_array_defs: Vec::new(),
+            fn_types_seen: BTreeSet::new(),
+            fn_types: Vec::new(),
+            closure_buf: String::new(),
+            closure_counter: 0,
             fn_returns: HashMap::new(),
             fn_params: HashMap::new(),
             method_returns: HashMap::new(),
@@ -166,6 +175,14 @@ impl CGenerator {
         );
         self.fn_returns.insert(
             "cwd".to_string(),
+            Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
+        );
+        self.fn_returns.insert(
+            "httpGet".to_string(),
+            Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
+        );
+        self.fn_returns.insert(
+            "httpPost".to_string(),
             Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
         );
         self.ref_types.insert("JsonValue".to_string());
@@ -297,6 +314,7 @@ impl CGenerator {
                         .as_ref()
                         .map(resolve_type)
                         .unwrap_or(Type::Void);
+                    self.register_fn_types_in_type(&ret)?;
                     register_composite_type(
                         &ret,
                         &mut array_types,
@@ -313,6 +331,7 @@ impl CGenerator {
                     }
                     for p in &func.params {
                         let p_ty = resolve_type(&p.ty);
+                        self.register_fn_types_in_type(&p_ty)?;
                         register_composite_type(
                             &p_ty,
                             &mut array_types,
@@ -363,6 +382,12 @@ impl CGenerator {
             }
         }
 
+        let used = collect_used_builtins(program);
+        if used.http {
+            writeln!(self.out, "#ifndef _POSIX_C_SOURCE").unwrap();
+            writeln!(self.out, "#define _POSIX_C_SOURCE 200809L").unwrap();
+            writeln!(self.out, "#endif").unwrap();
+        }
         writeln!(self.out, "#include <ctype.h>").unwrap();
         writeln!(self.out, "#include <errno.h>").unwrap();
         writeln!(self.out, "#include <inttypes.h>").unwrap();
@@ -449,7 +474,22 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
+            "typedef struct {{ bool has_value; int32_t value; }} nami_opt_i32_t;"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "typedef struct {{ bool has_value; uint8_t value; }} nami_opt_u8_t;"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
             "typedef struct {{ bool has_value; double value; }} nami_opt_float_t;"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "typedef struct {{ bool has_value; float value; }} nami_opt_f32_t;"
         )
         .unwrap();
         writeln!(
@@ -469,7 +509,6 @@ impl CGenerator {
         .unwrap();
 
         // Emit runtime helpers only when actually referenced by the AST
-        let used = collect_used_builtins(program);
         let uses_read_file = used.read_file;
         let uses_write_file = used.write_file;
         let uses_args = used.args;
@@ -479,7 +518,8 @@ impl CGenerator {
         let uses_file_exists = used.file_exists;
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
-        if uses_read_file || uses_cwd {
+        let uses_http = used.http;
+        if uses_read_file || uses_cwd || uses_http {
             let t_ty = Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]);
             let t_name = c_type_name(&t_ty)?;
             if tuple_types.insert(t_name.clone()) {
@@ -900,6 +940,9 @@ impl CGenerator {
             self.emit_map_runtime_helpers(map_name, key_ty, val_ty)?;
         }
         // Phase 4: emit recursive retain/release helpers for error, tuples, structs, unions, and optionals
+        if uses_http {
+            self.out.push_str(http_runtime::HTTP_RUNTIME_C);
+        }
         if uses_json {
             self.out.push_str(json_runtime::JSON_RUNTIME_C);
         }
@@ -1129,7 +1172,9 @@ impl CGenerator {
         }
         writeln!(self.out).unwrap();
 
-        // Forward declarations for non-main user functions
+        // Forward declarations for non-main user functions (buffered so lazily discovered
+        // Type::Fn typedefs and closure functions can be spliced right before them).
+        let main_out_header = std::mem::take(&mut self.out);
         let mut has_non_main = false;
         for item in &program.items {
             let Item::Function(func) = item else {
@@ -1145,13 +1190,13 @@ impl CGenerator {
         if has_non_main {
             writeln!(self.out).unwrap();
         }
+        let forward_decls_buf = std::mem::take(&mut self.out);
 
-        // Emit function definitions into a temporary buffer so static interface vtables
-        // and lazily discovered array types (e.g. from `.map(...)`) can be spliced before them.
-        let array_defs_buf = std::mem::take(&mut self.out);
+        // Emit function definitions into a temporary buffer so static interface vtables,
+        // lazily discovered array types (e.g. from `.map(...)`), and closure types/functions
+        // can be spliced before them.
         let mut array_defs_seen = array_types;
         let mut array_defs_extra: Vec<(String, Type)> = Vec::new();
-        let main_out_header = array_defs_buf;
         let mut first_fn = true;
         let mut test_names: Vec<String> = Vec::new();
         for item in &program.items {
@@ -1249,12 +1294,84 @@ impl CGenerator {
             }
             self.emit_array_runtime_helpers(arr_name, elem_ty)?;
         }
+        if !self.fn_types.is_empty() {
+            let fts = self.fn_types.clone();
+            for (fn_c_name, params, ret) in &fts {
+                let c_ret = c_type_name(ret)?;
+                let mut c_params = vec!["void* env".to_string()];
+                for (i, p) in params.iter().enumerate() {
+                    c_params.push(format!("{} _p{i}", c_type_name(p)?));
+                }
+                writeln!(
+                    self.out,
+                    "typedef struct {{ {c_ret} (*call)({}); void* env; void (*drop)(void* env); }} {fn_c_name};",
+                    c_params.join(", ")
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline {fn_c_name} {fn_c_name}_retain({fn_c_name} f) {{ if (f.env) (*(int64_t*)f.env)++; return f; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline void {fn_c_name}_release({fn_c_name}* f) {{ if (f->env && --(*(int64_t*)f->env) == 0) {{ if (f->drop) f->drop(f->env); free(f->env); f->env = NULL; \n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n }} }}"
+                )
+                .unwrap();
+            }
+            writeln!(self.out).unwrap();
+        }
+        self.out.push_str(&forward_decls_buf);
         if !self.vtable_buf.is_empty() {
             self.out.push_str(&self.vtable_buf);
             writeln!(self.out).unwrap();
         }
+        if !self.closure_buf.is_empty() {
+            self.out.push_str(&self.closure_buf);
+            writeln!(self.out).unwrap();
+        }
         self.out.push_str(&fn_defs_buf);
 
+        Ok(())
+    }
+
+    pub(crate) fn ensure_fn_type(
+        &mut self,
+        params: &[Type],
+        ret: &Type,
+    ) -> Result<String, CodegenError> {
+        let fn_ty = Type::Fn(params.to_vec(), Box::new(ret.clone()));
+        let name = c_type_name(&fn_ty)?;
+        if self.fn_types_seen.insert(name.clone()) {
+            self.fn_types
+                .push((name.clone(), params.to_vec(), ret.clone()));
+        }
+        Ok(name)
+    }
+
+    pub(crate) fn register_fn_types_in_type(&mut self, ty: &Type) -> Result<(), CodegenError> {
+        match ty {
+            Type::Fn(params, ret) => {
+                for p in params {
+                    self.register_fn_types_in_type(p)?;
+                }
+                self.register_fn_types_in_type(ret)?;
+                let _ = self.ensure_fn_type(params, ret)?;
+            }
+            Type::Array(inner) | Type::Nullable(inner) | Type::Weak(inner) => {
+                self.register_fn_types_in_type(inner)?;
+            }
+            Type::Map(k, v) => {
+                self.register_fn_types_in_type(k)?;
+                self.register_fn_types_in_type(v)?;
+            }
+            Type::Tuple(elems) => {
+                for e in elems {
+                    self.register_fn_types_in_type(e)?;
+                }
+            }
+            _ => {}
+        }
         Ok(())
     }
 }

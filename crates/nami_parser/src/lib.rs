@@ -610,6 +610,117 @@ impl Parser {
         })
     }
 
+    fn try_parse_fn_type(&mut self, start_span: Span) -> Result<TypeExpr, ParseError> {
+        let mut params = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                params.push(self.parse_type()?);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                if self.check(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen, "`)`")?;
+        self.expect(&TokenKind::Arrow, "`=>`")?;
+        let ret = self.parse_type()?;
+        let span = start_span.merge(ret.span);
+        Ok(TypeExpr {
+            kind: TypeKind::Fn(params, Box::new(ret)),
+            span,
+        })
+    }
+
+    fn try_parse_closure(&mut self, start_span: Span) -> Option<Expr> {
+        let saved = self.pos;
+        let mut params = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                let TokenKind::Ident(pname) = self.peek().kind.clone() else {
+                    self.pos = saved;
+                    return None;
+                };
+                let ptok = self.advance();
+                if !self.eat(&TokenKind::Colon) {
+                    self.pos = saved;
+                    return None;
+                }
+                let Ok(pty) = self.parse_type() else {
+                    self.pos = saved;
+                    return None;
+                };
+                let pspan = ptok.span.merge(pty.span);
+                params.push(Param {
+                    name: pname,
+                    ty: pty,
+                    span: pspan,
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                if self.check(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        if !self.eat(&TokenKind::RParen) {
+            self.pos = saved;
+            return None;
+        }
+        let return_type = if self.eat(&TokenKind::Colon) {
+            match self.parse_type() {
+                Ok(rt) => Some(rt),
+                Err(_) => {
+                    self.pos = saved;
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        if !self.eat(&TokenKind::Arrow) {
+            self.pos = saved;
+            return None;
+        }
+        let body = if self.check(&TokenKind::LBrace) {
+            match self.parse_block() {
+                Ok(b) => b,
+                Err(_) => {
+                    self.pos = saved;
+                    return None;
+                }
+            }
+        } else {
+            match self.parse_expr(0) {
+                Ok(e) => {
+                    let s = e.span;
+                    Block {
+                        stmts: vec![Stmt::Return {
+                            value: Some(e),
+                            span: s,
+                        }],
+                        span: s,
+                    }
+                }
+                Err(_) => {
+                    self.pos = saved;
+                    return None;
+                }
+            }
+        };
+        let end = body.span;
+        Some(Expr {
+            kind: ExprKind::Closure {
+                params,
+                return_type,
+                body,
+            },
+            span: start_span.merge(end),
+        })
+    }
+
     fn parse_type(&mut self) -> Result<TypeExpr, ParseError> {
         if matches!(self.peek().kind, TokenKind::Weak) {
             let weak_tok = self.advance();
@@ -630,8 +741,20 @@ impl Parser {
                 kind: TypeKind::Int,
                 span: tok.span,
             },
+            TokenKind::I32 => TypeExpr {
+                kind: TypeKind::I32,
+                span: tok.span,
+            },
+            TokenKind::U8 => TypeExpr {
+                kind: TypeKind::U8,
+                span: tok.span,
+            },
             TokenKind::Float => TypeExpr {
                 kind: TypeKind::Float,
+                span: tok.span,
+            },
+            TokenKind::F32 => TypeExpr {
+                kind: TypeKind::F32,
                 span: tok.span,
             },
             TokenKind::Bool => TypeExpr {
@@ -700,6 +823,18 @@ impl Parser {
                 TypeExpr {
                     kind: TypeKind::Tuple(elems),
                     span: tok.span.merge(end_tok.span),
+                }
+            }
+            TokenKind::LParen => {
+                let saved = self.pos;
+                if let Ok(fn_ty) = self.try_parse_fn_type(tok.span) {
+                    fn_ty
+                } else {
+                    self.pos = saved;
+                    return Err(ParseError {
+                        message: format!("expected type annotation, found {:?}", tok.kind),
+                        span: tok.span,
+                    });
                 }
             }
             other => {
@@ -1305,6 +1440,9 @@ impl Parser {
                         },
                         span,
                     });
+                }
+                if let Some(closure) = self.try_parse_closure(tok.span) {
+                    return Ok(closure);
                 }
                 let expr = self.parse_expr(0)?;
                 self.expect(&TokenKind::RParen, "`)`")?;

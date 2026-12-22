@@ -3,7 +3,10 @@ use super::*;
 pub fn type_key(ty: &Type) -> String {
     match ty {
         Type::Int => "int".to_string(),
+        Type::I32 => "i32".to_string(),
+        Type::U8 => "u8".to_string(),
         Type::Float => "float".to_string(),
+        Type::F32 => "f32".to_string(),
         Type::Bool => "bool".to_string(),
         Type::String => "string".to_string(),
         Type::Void => "void".to_string(),
@@ -133,6 +136,7 @@ fn expr_mutates_self(expr: &Expr, recv_key: &str, mutating: &HashSet<(String, St
         | ExprKind::OptionalMember { object, .. }
         | ExprKind::Try { expr: object }
         | ExprKind::Arrow { body: object, .. } => expr_mutates_self(object, recv_key, mutating),
+        ExprKind::Closure { body, .. } => block_mutates_self(body, recv_key, mutating),
         ExprKind::Tuple(elems) => elems
             .iter()
             .any(|e| expr_mutates_self(e, recv_key, mutating)),
@@ -197,7 +201,10 @@ pub fn stmt_always_exits(stmt: &Stmt) -> bool {
 pub fn resolve_type(ty: &TypeExpr) -> Type {
     match &ty.kind {
         TypeKind::Int => Type::Int,
+        TypeKind::I32 => Type::I32,
+        TypeKind::U8 => Type::U8,
         TypeKind::Float => Type::Float,
+        TypeKind::F32 => Type::F32,
         TypeKind::Bool => Type::Bool,
         TypeKind::String => Type::String,
         TypeKind::Void => Type::Void,
@@ -212,6 +219,10 @@ pub fn resolve_type(ty: &TypeExpr) -> Type {
         TypeKind::Array(inner) => Type::Array(Box::new(resolve_type(inner))),
         TypeKind::Map(k, v) => Type::Map(Box::new(resolve_type(k)), Box::new(resolve_type(v))),
         TypeKind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve_type).collect()),
+        TypeKind::Fn(params, ret) => Type::Fn(
+            params.iter().map(resolve_type).collect(),
+            Box::new(resolve_type(ret)),
+        ),
     }
 }
 

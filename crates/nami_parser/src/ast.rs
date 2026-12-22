@@ -132,7 +132,10 @@ pub struct TypeExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeKind {
     Int,
+    I32,
+    U8,
     Float,
+    F32,
     Bool,
     String,
     Void,
@@ -144,6 +147,7 @@ pub enum TypeKind {
     Array(Box<TypeExpr>),
     Map(Box<TypeExpr>, Box<TypeExpr>),
     Tuple(Vec<TypeExpr>),
+    Fn(Vec<TypeExpr>, Box<TypeExpr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,6 +274,11 @@ pub enum ExprKind {
     Arrow {
         param: String,
         body: Box<Expr>,
+    },
+    Closure {
+        params: Vec<Param>,
+        return_type: Option<TypeExpr>,
+        body: Block,
     },
     Index {
         object: Box<Expr>,

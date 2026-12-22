@@ -160,9 +160,13 @@ impl CGenerator {
                             fmt_buf.push_str("%\" PRId64 \"");
                             args.push(expr_c);
                         }
-                        Type::Float => {
+                        Type::I32 | Type::U8 => {
+                            fmt_buf.push_str("%\" PRId64 \"");
+                            args.push(format!("(int64_t)({expr_c})"));
+                        }
+                        Type::Float | Type::F32 => {
                             fmt_buf.push_str("%g");
-                            args.push(expr_c);
+                            args.push(format!("(double)({expr_c})"));
                         }
                         Type::Bool => {
                             fmt_buf.push_str("%s");
@@ -221,7 +225,11 @@ impl CGenerator {
         self.write_indent();
         match ty {
             Type::Int => writeln!(self.out, "printf(\"%\" PRId64 \"\\n\", {arg_c});").unwrap(),
-            Type::Float => writeln!(self.out, "printf(\"%g\\n\", {arg_c});").unwrap(),
+            Type::I32 => writeln!(self.out, "printf(\"%\" PRId32 \"\\n\", {arg_c});").unwrap(),
+            Type::U8 => writeln!(self.out, "printf(\"%\" PRIu8 \"\\n\", {arg_c});").unwrap(),
+            Type::Float | Type::F32 => {
+                writeln!(self.out, "printf(\"%g\\n\", (double)({arg_c}));").unwrap()
+            }
             Type::Bool => writeln!(
                 self.out,
                 "printf(\"%s\\n\", ({arg_c}) ? \"true\" : \"false\");"
@@ -918,6 +926,14 @@ impl CGenerator {
                         message: "only direct function calls are supported".to_string(),
                     });
                 };
+                if let Some(Type::Fn(param_tys, _)) = self.lookup(name) {
+                    let mut rendered = Vec::with_capacity(1 + args.len());
+                    rendered.push(format!("{name}.env"));
+                    for (i, arg) in args.iter().enumerate() {
+                        rendered.push(self.emit_expr_as(arg, param_tys.get(i))?);
+                    }
+                    return Ok(format!("{name}.call({})", rendered.join(", ")));
+                }
                 if name == "exit" && args.len() == 1 {
                     let code_c = self.emit_expr(&args[0])?;
                     return Ok(format!("nami_exit({code_c})"));
@@ -933,7 +949,9 @@ impl CGenerator {
                             let arg_c = self.emit_expr(&args[0])?;
                             return match arg_ty {
                                 Type::String => Ok(format!("toInt({arg_c})")),
-                                Type::Float => Ok(format!("((int64_t)({arg_c}))")),
+                                Type::Float | Type::F32 | Type::I32 | Type::U8 => {
+                                    Ok(format!("((int64_t)({arg_c}))"))
+                                }
                                 Type::Int => Ok(format!("({arg_c})")),
                                 Type::Bool => Ok(format!("(({arg_c}) ? INT64_C(1) : INT64_C(0))")),
                                 other => Err(CodegenError {
@@ -941,11 +959,21 @@ impl CGenerator {
                                 }),
                             };
                         }
+                        "toI32" => {
+                            let arg_c = self.emit_expr(&args[0])?;
+                            return Ok(format!("((int32_t)({arg_c}))"));
+                        }
+                        "toU8" => {
+                            let arg_c = self.emit_expr(&args[0])?;
+                            return Ok(format!("((uint8_t)({arg_c}))"));
+                        }
                         "toFloat" => {
                             let arg_c = self.emit_expr(&args[0])?;
                             return match arg_ty {
                                 Type::String => Ok(format!("toFloat({arg_c})")),
-                                Type::Int => Ok(format!("((double)({arg_c}))")),
+                                Type::Int | Type::I32 | Type::U8 | Type::F32 => {
+                                    Ok(format!("((double)({arg_c}))"))
+                                }
                                 Type::Float => Ok(format!("({arg_c})")),
                                 Type::Bool => Ok(format!("(({arg_c}) ? 1.0 : 0.0)")),
                                 other => Err(CodegenError {
@@ -953,11 +981,19 @@ impl CGenerator {
                                 }),
                             };
                         }
+                        "toF32" => {
+                            let arg_c = self.emit_expr(&args[0])?;
+                            return Ok(format!("((float)({arg_c}))"));
+                        }
                         "toString" => {
                             let arg_c = self.emit_expr(&args[0])?;
                             return match arg_ty {
-                                Type::Int => Ok(format!("nami_i64_to_str({arg_c})")),
-                                Type::Float => Ok(format!("nami_format(\"%g\", {arg_c})")),
+                                Type::Int | Type::I32 | Type::U8 => {
+                                    Ok(format!("nami_i64_to_str((int64_t)({arg_c}))"))
+                                }
+                                Type::Float | Type::F32 => {
+                                    Ok(format!("nami_format(\"%g\", (double)({arg_c}))"))
+                                }
                                 Type::Bool => {
                                     Ok(format!("nami_str_lit(({arg_c}) ? \"true\" : \"false\")"))
                                 }
@@ -1083,6 +1119,11 @@ impl CGenerator {
                     ))
                 }
             }
+            ExprKind::Closure {
+                params,
+                return_type,
+                body,
+            } => self.emit_closure(params, return_type.as_ref(), body),
             ExprKind::Try { .. } | ExprKind::Arrow { .. } => Err(CodegenError {
                 message: "standalone `?` / arrow expression is not supported in this position"
                     .to_string(),
@@ -1210,6 +1251,9 @@ impl CGenerator {
                     if args.len() == 1 {
                         let arg_ty = self.infer_expr(&args[0]);
                         match name.as_str() {
+                            "toI32" => return Type::I32,
+                            "toU8" => return Type::U8,
+                            "toF32" => return Type::F32,
                             "toInt" => {
                                 return if arg_ty == Type::String {
                                     Type::Nullable(Box::new(Type::Int))
@@ -1228,6 +1272,9 @@ impl CGenerator {
                             "toBool" => return Type::Bool,
                             _ => {}
                         }
+                    }
+                    if let Some(Type::Fn(_, ret_ty)) = self.lookup(name) {
+                        return *ret_ty;
                     }
                     return self.fn_returns.get(name).cloned().unwrap_or(Type::Unknown);
                 }
@@ -1315,6 +1362,18 @@ impl CGenerator {
                 }
                 self.infer_expr_with_bindings(&first_arm.body, &temp)
             }
+            ExprKind::Closure {
+                params,
+                return_type,
+                body,
+            } => {
+                let p_tys: Vec<Type> = params.iter().map(|p| resolve_type(&p.ty)).collect();
+                let ret = return_type
+                    .as_ref()
+                    .map(resolve_type)
+                    .unwrap_or_else(|| self.infer_closure_return(params, body));
+                Type::Fn(p_tys, Box::new(ret))
+            }
             _ => Type::Unknown,
         }
     }
@@ -1345,6 +1404,430 @@ impl CGenerator {
             },
             ExprKind::Template(_) | ExprKind::String(_) => Type::String,
             _ => self.infer_expr(expr),
+        }
+    }
+
+    pub(super) fn infer_closure_return(
+        &self,
+        params: &[nami_parser::ast::Param],
+        body: &Block,
+    ) -> Type {
+        let bindings: Vec<(String, Type)> = params
+            .iter()
+            .map(|p| (p.name.clone(), resolve_type(&p.ty)))
+            .collect();
+        self.find_return_type_in_block(body, &bindings)
+            .unwrap_or(Type::Void)
+    }
+
+    fn find_return_type_in_block(
+        &self,
+        block: &Block,
+        bindings: &[(String, Type)],
+    ) -> Option<Type> {
+        let mut local_bindings = bindings.to_vec();
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Return { value: Some(e), .. } => {
+                    return Some(self.infer_expr_with_bindings(e, &local_bindings));
+                }
+                Stmt::Return { value: None, .. } => return Some(Type::Void),
+                Stmt::VarDecl {
+                    pattern: BindingPattern::Ident(n),
+                    ty,
+                    value,
+                    ..
+                } => {
+                    let vty = ty
+                        .as_ref()
+                        .map(resolve_type)
+                        .unwrap_or_else(|| self.infer_expr_with_bindings(value, &local_bindings));
+                    local_bindings.push((n.clone(), vty));
+                }
+                Stmt::If {
+                    then_block,
+                    else_branch,
+                    ..
+                } => {
+                    if let Some(t) = self.find_return_type_in_block(then_block, &local_bindings) {
+                        return Some(t);
+                    }
+                    match else_branch {
+                        Some(ElseBranch::Block(b)) => {
+                            if let Some(t) = self.find_return_type_in_block(b, &local_bindings) {
+                                return Some(t);
+                            }
+                        }
+                        Some(ElseBranch::If(s)) => {
+                            if let Stmt::If { then_block: tb, .. } = s.as_ref()
+                                && let Some(t) = self.find_return_type_in_block(tb, &local_bindings)
+                            {
+                                return Some(t);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn emit_closure(
+        &mut self,
+        params: &[nami_parser::ast::Param],
+        return_type: Option<&nami_parser::ast::TypeExpr>,
+        body: &Block,
+    ) -> Result<String, CodegenError> {
+        let param_tys: Vec<Type> = params.iter().map(|p| resolve_type(&p.ty)).collect();
+        let ret_ty = return_type
+            .map(resolve_type)
+            .unwrap_or_else(|| self.infer_closure_return(params, body));
+        for pt in &param_tys {
+            self.register_fn_types_in_type(pt)?;
+        }
+        self.register_fn_types_in_type(&ret_ty)?;
+        let fn_c_name = self.ensure_fn_type(&param_tys, &ret_ty)?;
+
+        let id = self.closure_counter;
+        self.closure_counter += 1;
+        let fn_ident = format!("_nami_clos_fn_{id}");
+        let env_ident = format!("_nami_clos_env_{id}");
+        let drop_ident = format!("_nami_clos_drop_{id}");
+
+        let mut locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        let mut captures: Vec<(String, Type)> = Vec::new();
+        let mut cap_seen: HashSet<String> = HashSet::new();
+        self.collect_free_vars_block(body, &mut locals, &mut cap_seen, &mut captures);
+
+        // Emit env struct + drop helper if capturing anything
+        if !captures.is_empty() {
+            let mut fields = vec!["int64_t rc;".to_string()];
+            for (cname, cty) in &captures {
+                fields.push(format!("{} {cname};", c_type_name(cty)?));
+            }
+            writeln!(
+                self.closure_buf,
+                "typedef struct {{ {} }} {env_ident};",
+                fields.join(" ")
+            )
+            .unwrap();
+            let mut drops = Vec::new();
+            for (cname, cty) in &captures {
+                if let Some(rel) = self.release_stmt_for_type(cty, &format!("_e->{cname}"))? {
+                    drops.push(rel);
+                }
+            }
+            if !drops.is_empty() {
+                writeln!(
+                    self.closure_buf,
+                    "static void {drop_ident}(void* _env) {{ {env_ident}* _e = ({env_ident}*)_env; {} }}",
+                    drops.join(" ")
+                )
+                .unwrap();
+            }
+        }
+
+        // Save generator state and emit closure function body into `closure_buf`
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_indent = self.indent;
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_owned = std::mem::take(&mut self.owned_scopes);
+        let saved_narrow = std::mem::take(&mut self.narrowed_non_null);
+        let saved_in_main = self.in_main;
+        let saved_in_test = self.in_test_fn;
+        let saved_self_ptr = self.self_is_ptr;
+        let saved_ret = std::mem::replace(&mut self.current_return_ty, ret_ty.clone());
+        let saved_loop_arc = std::mem::take(&mut self.loop_arc_markers);
+        let saved_loop_cont = std::mem::take(&mut self.loop_continue_labels);
+
+        self.in_main = false;
+        self.in_test_fn = false;
+        self.self_is_ptr = false;
+        self.indent = 1;
+        self.push_scope();
+
+        let c_ret = c_type_name(&ret_ty)?;
+        let mut c_params = vec!["void* _env".to_string()];
+        for (p, pty) in params.iter().zip(param_tys.iter()) {
+            c_params.push(format!("{} {}", c_type_name(pty)?, p.name));
+            self.define(p.name.clone(), pty.clone());
+        }
+        writeln!(
+            self.out,
+            "static {c_ret} {fn_ident}({}) {{",
+            c_params.join(", ")
+        )
+        .unwrap();
+        if !captures.is_empty() {
+            writeln!(
+                self.out,
+                "    const {env_ident}* _e = (const {env_ident}*)_env;"
+            )
+            .unwrap();
+            for (cname, cty) in &captures {
+                writeln!(
+                    self.out,
+                    "    const {} {cname} = _e->{cname};",
+                    c_type_name(cty)?
+                )
+                .unwrap();
+                self.define(cname.clone(), cty.clone());
+            }
+        } else {
+            writeln!(self.out, "    (void)_env;").unwrap();
+        }
+        let always_returns = self.emit_block_stmts(body)?;
+        if !always_returns {
+            self.emit_top_scope_releases();
+        }
+        writeln!(self.out, "}}").unwrap();
+
+        let emitted_fn = std::mem::take(&mut self.out);
+        self.closure_buf.push_str(&emitted_fn);
+
+        // Restore generator state
+        self.out = saved_out;
+        self.indent = saved_indent;
+        self.scopes = saved_scopes;
+        self.owned_scopes = saved_owned;
+        self.narrowed_non_null = saved_narrow;
+        self.in_main = saved_in_main;
+        self.in_test_fn = saved_in_test;
+        self.self_is_ptr = saved_self_ptr;
+        self.current_return_ty = saved_ret;
+        self.loop_arc_markers = saved_loop_arc;
+        self.loop_continue_labels = saved_loop_cont;
+
+        if captures.is_empty() {
+            return Ok(format!(
+                "({fn_c_name}){{ .call = {fn_ident}, .env = NULL, .drop = NULL }}"
+            ));
+        }
+        let env_ptr = self.next_tmp("cenv");
+        self.write_indent();
+        writeln!(
+            self.out,
+            "{env_ident}* {env_ptr} = ({env_ident}*)malloc(sizeof({env_ident}));"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(
+            self.out,
+            "if (!{env_ptr}) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(self.out, "{env_ptr}->rc = 1;").unwrap();
+        writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
+        self.write_indent();
+        writeln!(self.out, "nami_arc_live++;").unwrap();
+        writeln!(self.out, "#endif").unwrap();
+        let mut has_drop = false;
+        for (cname, cty) in &captures {
+            let init_expr = if self.type_has_heap(cty) {
+                has_drop = true;
+                self.retain_expr_for_type(cty, cname)?
+            } else {
+                cname.clone()
+            };
+            self.write_indent();
+            writeln!(self.out, "{env_ptr}->{cname} = {init_expr};").unwrap();
+        }
+        let drop_ref = if has_drop {
+            drop_ident.as_str()
+        } else {
+            "NULL"
+        };
+        Ok(format!(
+            "({fn_c_name}){{ .call = {fn_ident}, .env = {env_ptr}, .drop = {drop_ref} }}"
+        ))
+    }
+
+    fn collect_free_vars_block(
+        &self,
+        block: &Block,
+        locals: &mut HashSet<String>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<(String, Type)>,
+    ) {
+        for stmt in &block.stmts {
+            self.collect_free_vars_stmt(stmt, locals, seen, out);
+        }
+    }
+
+    fn collect_free_vars_stmt(
+        &self,
+        stmt: &Stmt,
+        locals: &mut HashSet<String>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<(String, Type)>,
+    ) {
+        match stmt {
+            Stmt::VarDecl { pattern, value, .. } => {
+                self.collect_free_vars_expr(value, locals, seen, out);
+                match pattern {
+                    BindingPattern::Ident(n) => {
+                        locals.insert(n.clone());
+                    }
+                    BindingPattern::Tuple(ns) => {
+                        for n in ns {
+                            locals.insert(n.clone());
+                        }
+                    }
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.collect_free_vars_expr(target, locals, seen, out);
+                self.collect_free_vars_expr(value, locals, seen, out);
+            }
+            Stmt::Return { value: Some(e), .. } | Stmt::Expr(e) => {
+                self.collect_free_vars_expr(e, locals, seen, out);
+            }
+            Stmt::If {
+                condition,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                self.collect_free_vars_expr(condition, locals, seen, out);
+                let mut then_locals = locals.clone();
+                self.collect_free_vars_block(then_block, &mut then_locals, seen, out);
+                match else_branch {
+                    Some(ElseBranch::Block(b)) => {
+                        let mut else_locals = locals.clone();
+                        self.collect_free_vars_block(b, &mut else_locals, seen, out);
+                    }
+                    Some(ElseBranch::If(s)) => {
+                        let mut else_locals = locals.clone();
+                        self.collect_free_vars_stmt(s, &mut else_locals, seen, out);
+                    }
+                    None => {}
+                }
+            }
+            Stmt::While {
+                condition, body, ..
+            } => {
+                self.collect_free_vars_expr(condition, locals, seen, out);
+                let mut inner = locals.clone();
+                self.collect_free_vars_block(body, &mut inner, seen, out);
+            }
+            Stmt::ForOf {
+                binding,
+                iterable,
+                body,
+                ..
+            } => {
+                self.collect_free_vars_expr(iterable, locals, seen, out);
+                let mut inner = locals.clone();
+                inner.insert(binding.clone());
+                self.collect_free_vars_block(body, &mut inner, seen, out);
+            }
+            Stmt::ForClassic {
+                init,
+                condition,
+                update,
+                body,
+                ..
+            } => {
+                let mut inner = locals.clone();
+                if let Some(i) = init {
+                    self.collect_free_vars_stmt(i, &mut inner, seen, out);
+                }
+                if let Some(c) = condition {
+                    self.collect_free_vars_expr(c, &inner, seen, out);
+                }
+                self.collect_free_vars_block(body, &mut inner, seen, out);
+                if let Some(u) = update {
+                    self.collect_free_vars_stmt(u, &mut inner, seen, out);
+                }
+            }
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+
+    fn collect_free_vars_expr(
+        &self,
+        expr: &Expr,
+        locals: &HashSet<String>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<(String, Type)>,
+    ) {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if !locals.contains(name)
+                    && !self.fn_returns.contains_key(name)
+                    && let Some(ty) = self.lookup(name)
+                    && seen.insert(name.clone())
+                {
+                    out.push((name.clone(), ty.clone()));
+                }
+            }
+            ExprKind::Template(parts) => {
+                for p in parts {
+                    if let TemplatePart::Expr(e) = p {
+                        self.collect_free_vars_expr(e, locals, seen, out);
+                    }
+                }
+            }
+            ExprKind::Tuple(elems) => {
+                for e in elems {
+                    self.collect_free_vars_expr(e, locals, seen, out);
+                }
+            }
+            ExprKind::ObjectLit(entries) => {
+                for (_, e) in entries {
+                    self.collect_free_vars_expr(e, locals, seen, out);
+                }
+            }
+            ExprKind::Unary { expr: inner, .. } | ExprKind::Try { expr: inner } => {
+                self.collect_free_vars_expr(inner, locals, seen, out);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_free_vars_expr(left, locals, seen, out);
+                self.collect_free_vars_expr(right, locals, seen, out);
+            }
+            ExprKind::Call { callee, args } => {
+                self.collect_free_vars_expr(callee, locals, seen, out);
+                for a in args {
+                    self.collect_free_vars_expr(a, locals, seen, out);
+                }
+            }
+            ExprKind::Member { object, .. } | ExprKind::OptionalMember { object, .. } => {
+                self.collect_free_vars_expr(object, locals, seen, out);
+            }
+            ExprKind::Index { object, index } => {
+                self.collect_free_vars_expr(object, locals, seen, out);
+                self.collect_free_vars_expr(index, locals, seen, out);
+            }
+            ExprKind::Arrow { param, body } => {
+                let mut inner = locals.clone();
+                inner.insert(param.clone());
+                self.collect_free_vars_expr(body, &inner, seen, out);
+            }
+            ExprKind::Closure { params, body, .. } => {
+                let mut inner = locals.clone();
+                for p in params {
+                    inner.insert(p.name.clone());
+                }
+                self.collect_free_vars_block(body, &mut inner, seen, out);
+            }
+            ExprKind::Switch { subject, arms } => {
+                self.collect_free_vars_expr(subject, locals, seen, out);
+                for arm in arms {
+                    let mut inner = locals.clone();
+                    for b in &arm.bindings {
+                        inner.insert(b.clone());
+                    }
+                    self.collect_free_vars_expr(&arm.body, &inner, seen, out);
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::String(_)
+            | ExprKind::Null => {}
         }
     }
 }

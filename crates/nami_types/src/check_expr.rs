@@ -6,6 +6,14 @@ impl TypeChecker {
         expr: &Expr,
         expected: Option<&Type>,
     ) -> Type {
+        if let Some(exp) = expected {
+            match (&expr.kind, exp) {
+                (ExprKind::Int(n), Type::I32) if i32::try_from(*n).is_ok() => return Type::I32,
+                (ExprKind::Int(n), Type::U8) if u8::try_from(*n).is_ok() => return Type::U8,
+                (ExprKind::Float(_), Type::F32) => return Type::F32,
+                _ => {}
+            }
+        }
         if let (ExprKind::Tuple(elems), Some(Type::Array(elem_ty))) = (&expr.kind, expected) {
             for e in elems {
                 let actual = self.check_expr_with_expected(e, Some(elem_ty));
@@ -212,7 +220,14 @@ impl TypeChecker {
                         let inner_ty = self.check_expr(inner);
                         if !matches!(
                             inner_ty,
-                            Type::Int | Type::Float | Type::Bool | Type::String | Type::Unknown
+                            Type::Int
+                                | Type::I32
+                                | Type::U8
+                                | Type::Float
+                                | Type::F32
+                                | Type::Bool
+                                | Type::String
+                                | Type::Unknown
                         ) {
                             self.error(
                                 format!(
@@ -442,10 +457,13 @@ impl TypeChecker {
                         if *op == BinaryOp::Add && lt == Type::String && rt == Type::String {
                             return Type::String;
                         }
-                        if lt == Type::Int && rt == Type::Int {
-                            Type::Int
-                        } else if lt == Type::Float && rt == Type::Float {
-                            Type::Float
+                        if lt == rt
+                            && matches!(
+                                lt,
+                                Type::Int | Type::I32 | Type::U8 | Type::Float | Type::F32
+                            )
+                        {
+                            lt
                         } else {
                             self.error(
                                 format!(
@@ -457,8 +475,11 @@ impl TypeChecker {
                         }
                     }
                     BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                        if (lt == Type::Int && rt == Type::Int)
-                            || (lt == Type::Float && rt == Type::Float)
+                        if lt == rt
+                            && matches!(
+                                lt,
+                                Type::Int | Type::I32 | Type::U8 | Type::Float | Type::F32
+                            )
                         {
                             Type::Bool
                         } else {
@@ -1109,6 +1130,34 @@ impl TypeChecker {
                     return sig.return_type;
                 }
 
+                if let ExprKind::Ident(fn_name) = &callee.kind
+                    && let Some(binding) = self.lookup(fn_name).cloned()
+                    && let Type::Fn(param_tys, ret_ty) = binding.ty
+                {
+                    if args.len() != param_tys.len() {
+                        self.error(
+                            format!(
+                                "closure `{fn_name}` expects {} argument(s), found {}",
+                                param_tys.len(),
+                                args.len()
+                            ),
+                            expr.span,
+                        );
+                        return *ret_ty;
+                    }
+                    for (arg, expected) in args.iter().zip(param_tys.iter()) {
+                        let actual = self.check_expr_with_expected(arg, Some(expected));
+                        if !self.is_assignable_or_iface(&actual, expected, arg.span) {
+                            self.error(
+                                format!(
+                                    "argument type mismatch in call to `{fn_name}`: expected `{expected}`, found `{actual}`"
+                                ),
+                                arg.span,
+                            );
+                        }
+                    }
+                    return *ret_ty;
+                }
                 let ExprKind::Ident(fn_name) = &callee.kind else {
                     self.error(
                         "only direct function calls are supported in v0.1".into(),
@@ -1118,7 +1167,7 @@ impl TypeChecker {
                 };
                 if matches!(
                     fn_name.as_str(),
-                    "toInt" | "toFloat" | "toString" | "toBool"
+                    "toInt" | "toI32" | "toU8" | "toFloat" | "toF32" | "toString" | "toBool"
                 ) {
                     return self.check_conversion_builtin(fn_name, args, expr.span);
                 }
@@ -1179,7 +1228,8 @@ impl TypeChecker {
                 }
                 let Some(sig) = self.functions.get(fn_name).cloned() else {
                     let builtins = [
-                        "toInt", "toFloat", "toString", "toBool", "assert", "assertEq",
+                        "toInt", "toI32", "toU8", "toFloat", "toF32", "toString", "toBool",
+                        "assert", "assertEq",
                     ];
                     let suggestion = closest_match(
                         fn_name,
@@ -1378,6 +1428,43 @@ impl TypeChecker {
                 );
                 Type::Unknown
             }
+            ExprKind::Closure {
+                params,
+                return_type,
+                body,
+            } => {
+                let param_types: Vec<Type> = params.iter().map(|p| resolve_type(&p.ty)).collect();
+                let saved_ret = self.current_return.clone();
+                let expected_ret = return_type.as_ref().map(resolve_type);
+                self.current_return = expected_ret.clone().unwrap_or(Type::Unknown);
+                self.push_scope();
+                for (p, pty) in params.iter().zip(param_types.iter()) {
+                    self.define(
+                        p.name.clone(),
+                        Binding {
+                            ty: pty.clone(),
+                            mutable: false,
+                            guarded_by_err: None,
+                            narrowed_non_null: false,
+                        },
+                    );
+                }
+                let mut inferred_ret = Type::Void;
+                for stmt in &body.stmts {
+                    if let Stmt::Return {
+                        value: Some(val), ..
+                    } = stmt
+                    {
+                        inferred_ret = self.check_expr_with_expected(val, expected_ret.as_ref());
+                        break;
+                    }
+                }
+                self.check_block(body);
+                self.pop_scope();
+                self.current_return = saved_ret;
+                let final_ret = expected_ret.unwrap_or(inferred_ret);
+                Type::Fn(param_types, Box::new(final_ret))
+            }
             ExprKind::Index { object, index } => {
                 let obj_ty = self.check_expr(object);
                 let idx_ty = self.check_expr(index);
@@ -1421,11 +1508,43 @@ impl TypeChecker {
         }
         match (name, &arg_ty) {
             ("toInt", Type::String) => Type::Nullable(Box::new(Type::Int)),
-            ("toInt", Type::Int | Type::Float | Type::Bool) => Type::Int,
+            ("toInt", Type::Int | Type::I32 | Type::U8 | Type::Float | Type::F32 | Type::Bool) => {
+                Type::Int
+            }
+            ("toI32", Type::Int | Type::I32 | Type::U8 | Type::Float | Type::F32 | Type::Bool) => {
+                Type::I32
+            }
+            ("toU8", Type::Int | Type::I32 | Type::U8 | Type::Float | Type::F32 | Type::Bool) => {
+                Type::U8
+            }
             ("toFloat", Type::String) => Type::Nullable(Box::new(Type::Float)),
-            ("toFloat", Type::Int | Type::Float | Type::Bool) => Type::Float,
-            ("toString", Type::Int | Type::Float | Type::Bool | Type::String) => Type::String,
-            ("toBool", Type::Int | Type::Float | Type::Bool | Type::String) => Type::Bool,
+            (
+                "toFloat",
+                Type::Int | Type::I32 | Type::U8 | Type::Float | Type::F32 | Type::Bool,
+            ) => Type::Float,
+            ("toF32", Type::Int | Type::I32 | Type::U8 | Type::Float | Type::F32 | Type::Bool) => {
+                Type::F32
+            }
+            (
+                "toString",
+                Type::Int
+                | Type::I32
+                | Type::U8
+                | Type::Float
+                | Type::F32
+                | Type::Bool
+                | Type::String,
+            ) => Type::String,
+            (
+                "toBool",
+                Type::Int
+                | Type::I32
+                | Type::U8
+                | Type::Float
+                | Type::F32
+                | Type::Bool
+                | Type::String,
+            ) => Type::Bool,
             _ => {
                 self.error(
                     format!("`{name}` does not support argument of type `{arg_ty}`"),

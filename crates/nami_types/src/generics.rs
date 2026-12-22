@@ -289,6 +289,13 @@ impl Monomorphizer {
                 kind: TypeKind::Tuple(elems.iter().map(|e| self.rewrite_type(e, subst)).collect()),
                 span: ty.span,
             },
+            TypeKind::Fn(params, ret) => TypeExpr {
+                kind: TypeKind::Fn(
+                    params.iter().map(|p| self.rewrite_type(p, subst)).collect(),
+                    Box::new(self.rewrite_type(ret, subst)),
+                ),
+                span: ty.span,
+            },
             _ => ty.clone(),
         }
     }
@@ -574,6 +581,22 @@ impl Monomorphizer {
                 param: param.clone(),
                 body: Box::new(self.rewrite_expr(body, subst, scope)),
             },
+            ExprKind::Closure {
+                params,
+                return_type,
+                body,
+            } => ExprKind::Closure {
+                params: params
+                    .iter()
+                    .map(|p| Param {
+                        name: p.name.clone(),
+                        ty: self.rewrite_type(&p.ty, subst),
+                        span: p.span,
+                    })
+                    .collect(),
+                return_type: return_type.as_ref().map(|t| self.rewrite_type(t, subst)),
+                body: self.rewrite_block(body, subst, scope),
+            },
             other => other.clone(),
         };
         Expr {
@@ -773,7 +796,10 @@ fn unmangle_type(s: &str) -> Type {
 fn type_to_expr(ty: &Type, span: Span) -> TypeExpr {
     let kind = match ty {
         Type::Int => TypeKind::Int,
+        Type::I32 => TypeKind::I32,
+        Type::U8 => TypeKind::U8,
         Type::Float => TypeKind::Float,
+        Type::F32 => TypeKind::F32,
         Type::Bool => TypeKind::Bool,
         Type::String => TypeKind::String,
         Type::Void => TypeKind::Void,
@@ -789,6 +815,10 @@ fn type_to_expr(ty: &Type, span: Span) -> TypeExpr {
         Type::Tuple(elems) => {
             TypeKind::Tuple(elems.iter().map(|e| type_to_expr(e, span)).collect())
         }
+        Type::Fn(params, ret) => TypeKind::Fn(
+            params.iter().map(|p| type_to_expr(p, span)).collect(),
+            Box::new(type_to_expr(ret, span)),
+        ),
         _ => TypeKind::Named("unknown".to_string()),
     };
     TypeExpr { kind, span }

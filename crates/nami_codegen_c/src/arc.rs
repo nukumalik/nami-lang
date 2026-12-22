@@ -8,7 +8,12 @@ impl CGenerator {
 
     pub(super) fn type_has_heap_inner(&self, ty: &Type, visited: &mut HashSet<String>) -> bool {
         match ty {
-            Type::String | Type::Error | Type::Array(_) | Type::Map(_, _) | Type::Weak(_) => true,
+            Type::String
+            | Type::Error
+            | Type::Array(_)
+            | Type::Map(_, _)
+            | Type::Weak(_)
+            | Type::Fn(_, _) => true,
             Type::Nullable(inner) => self.type_has_heap_inner(inner, visited),
             Type::Tuple(elems) => elems.iter().any(|e| self.type_has_heap_inner(e, visited)),
             Type::Named(name) => {
@@ -66,9 +71,12 @@ impl CGenerator {
         match ty {
             Type::String => Ok(format!("nami_str_retain({expr})")),
             Type::Array(_) | Type::Map(_, _) => Ok(format!("{}_clone({expr})", c_type_name(ty)?)),
-            Type::Error | Type::Nullable(_) | Type::Weak(_) | Type::Tuple(_) | Type::Named(_) => {
-                Ok(format!("{}_retain({expr})", c_type_name(ty)?))
-            }
+            Type::Error
+            | Type::Nullable(_)
+            | Type::Weak(_)
+            | Type::Tuple(_)
+            | Type::Named(_)
+            | Type::Fn(_, _) => Ok(format!("{}_retain({expr})", c_type_name(ty)?)),
             _ => Ok(expr.to_string()),
         }
     }
@@ -86,9 +94,12 @@ impl CGenerator {
             Type::Array(_) | Type::Map(_, _) => {
                 Ok(Some(format!("{}_free(&{expr});", c_type_name(ty)?)))
             }
-            Type::Error | Type::Nullable(_) | Type::Weak(_) | Type::Tuple(_) | Type::Named(_) => {
-                Ok(Some(format!("{}_release(&{expr});", c_type_name(ty)?)))
-            }
+            Type::Error
+            | Type::Nullable(_)
+            | Type::Weak(_)
+            | Type::Tuple(_)
+            | Type::Named(_)
+            | Type::Fn(_, _) => Ok(Some(format!("{}_release(&{expr});", c_type_name(ty)?))),
             _ => Ok(None),
         }
     }

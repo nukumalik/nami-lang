@@ -11,6 +11,7 @@ pub struct UsedBuiltins {
     pub file_exists: bool,
     pub remove_file: bool,
     pub cwd: bool,
+    pub http: bool,
 }
 
 pub fn collect_used_builtins(program: &Program) -> UsedBuiltins {
@@ -103,6 +104,7 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
                     "fileExists" => used.file_exists = true,
                     "removeFile" => used.remove_file = true,
                     "cwd" => used.cwd = true,
+                    "httpGet" | "httpPost" => used.http = true,
                     _ => {}
                 },
                 ExprKind::Member { property, .. } if property == "split" => {
@@ -153,6 +155,7 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
             }
         }
         ExprKind::Arrow { body, .. } => scan_expr(body, used),
+        ExprKind::Closure { body, .. } => scan_block(body, used),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)

@@ -46,7 +46,10 @@ pub enum TokenKind {
 
     // Built-in types
     Int,
+    I32,
+    U8,
     Float,
+    F32,
     Bool,
     StringType,
     Void,
@@ -508,7 +511,10 @@ impl<'a> Lexer<'a> {
             "false" => TokenKind::False,
             "null" => TokenKind::Null,
             "int" => TokenKind::Int,
+            "i32" => TokenKind::I32,
+            "u8" => TokenKind::U8,
             "float" => TokenKind::Float,
+            "f32" => TokenKind::F32,
             "bool" => TokenKind::Bool,
             "string" => TokenKind::StringType,
             "void" => TokenKind::Void,

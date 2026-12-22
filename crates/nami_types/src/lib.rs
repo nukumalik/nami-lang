@@ -24,7 +24,10 @@ use nami_parser::ast::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int,
+    I32,
+    U8,
     Float,
+    F32,
     Bool,
     String,
     Void,
@@ -36,6 +39,7 @@ pub enum Type {
     Array(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
+    Fn(Vec<Type>, Box<Type>),
     /// Used internally for builtins like `println` that accept any single value.
     AnyBuiltin,
     Unknown,
@@ -45,7 +49,10 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::Int => write!(f, "int"),
+            Type::I32 => write!(f, "i32"),
+            Type::U8 => write!(f, "u8"),
             Type::Float => write!(f, "float"),
+            Type::F32 => write!(f, "f32"),
             Type::Bool => write!(f, "bool"),
             Type::String => write!(f, "string"),
             Type::Void => write!(f, "void"),
@@ -59,6 +66,10 @@ impl fmt::Display for Type {
             Type::Tuple(elems) => {
                 let parts: Vec<String> = elems.iter().map(ToString::to_string).collect();
                 write!(f, "[{}]", parts.join(", "))
+            }
+            Type::Fn(params, ret) => {
+                let parts: Vec<String> = params.iter().map(ToString::to_string).collect();
+                write!(f, "({}) => {ret}", parts.join(", "))
             }
             Type::AnyBuiltin => write!(f, "any"),
             Type::Unknown => write!(f, "<unknown>"),
@@ -301,6 +312,20 @@ impl TypeChecker {
             "cwd".to_string(),
             FnSig {
                 params: vec![],
+                return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
+            },
+        );
+        functions.insert(
+            "httpGet".to_string(),
+            FnSig {
+                params: vec![Type::String],
+                return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
+            },
+        );
+        functions.insert(
+            "httpPost".to_string(),
+            FnSig {
+                params: vec![Type::String, Type::String, Type::String],
                 return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
             },
         );
