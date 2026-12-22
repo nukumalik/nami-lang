@@ -1262,7 +1262,7 @@ impl CGenerator {
                 .contains(&(recv_key.clone(), func.name.clone()));
             (format!("{recv_key}_{}", func.name), is_mut)
         } else {
-            (func.name.clone(), false)
+            (c_fn_name(&func.name), false)
         };
         let mut params = Vec::new();
         for (idx, p) in func.params.iter().enumerate() {
@@ -1473,7 +1473,12 @@ impl CGenerator {
                         let inferred = self.infer_expr(value);
                         let final_ty = ty.as_ref().map(resolve_type).unwrap_or(inferred);
                         let decl = format_var_decl(*mutable, &final_ty, name)?;
-                        let raw_val_c = self.emit_expr_as(value, Some(&final_ty))?;
+                        let (raw_val_c, hoisted_temps) =
+                            if let ExprKind::Template(parts) = &value.kind {
+                                self.emit_template_with_temps(parts)?
+                            } else {
+                                (self.emit_expr_as(value, Some(&final_ty))?, Vec::new())
+                            };
                         let val_c = if final_ty == Type::String && is_borrowed_expr(value) {
                             format!("nami_str_retain({raw_val_c})")
                         } else {
@@ -1481,6 +1486,10 @@ impl CGenerator {
                         };
                         self.write_indent();
                         writeln!(self.out, "{decl} = {val_c};").unwrap();
+                        for t in hoisted_temps.into_iter().rev() {
+                            self.write_indent();
+                            writeln!(self.out, "nami_str_release({t});").unwrap();
+                        }
                         if final_ty == Type::String {
                             self.track_arc_var(name.clone());
                         }
@@ -1907,8 +1916,92 @@ impl CGenerator {
         }
     }
 
+    fn emit_template_with_temps(
+        &mut self,
+        parts: &[TemplatePart],
+    ) -> Result<(String, Vec<String>), CodegenError> {
+        let mut fmt_buf = String::new();
+        let mut args = Vec::new();
+        let mut temps = Vec::new();
+        for part in parts {
+            match part {
+                TemplatePart::Literal(lit) => {
+                    for ch in lit.chars() {
+                        match ch {
+                            '%' => fmt_buf.push_str("%%"),
+                            '"' => fmt_buf.push_str("\\\""),
+                            '\\' => fmt_buf.push_str("\\\\"),
+                            '\n' => fmt_buf.push_str("\\n"),
+                            '\t' => fmt_buf.push_str("\\t"),
+                            '\r' => fmt_buf.push_str("\\r"),
+                            other => fmt_buf.push(other),
+                        }
+                    }
+                }
+                TemplatePart::Expr(inner) => {
+                    let ty = self.infer_expr(inner);
+                    let expr_c = self.emit_expr(inner)?;
+                    match ty {
+                        Type::Int => {
+                            fmt_buf.push_str("%\" PRId64 \"");
+                            args.push(expr_c);
+                        }
+                        Type::Float => {
+                            fmt_buf.push_str("%g");
+                            args.push(expr_c);
+                        }
+                        Type::Bool => {
+                            fmt_buf.push_str("%s");
+                            args.push(format!("({expr_c}) ? \"true\" : \"false\""));
+                        }
+                        Type::String => {
+                            fmt_buf.push_str("%s");
+                            if is_borrowed_expr(inner) || matches!(inner.kind, ExprKind::String(_)) {
+                                args.push(format!("({expr_c}).ptr"));
+                            } else {
+                                let tmp = self.next_tmp("tstr");
+                                self.write_indent();
+                                writeln!(self.out, "const nami_str_t {tmp} = {expr_c};").unwrap();
+                                args.push(format!("{tmp}.ptr"));
+                                temps.push(tmp);
+                            }
+                        }
+                        other => {
+                            return Err(CodegenError {
+                                message: format!(
+                                    "template interpolation codegen does not support type `{other}`"
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let expr_c = if args.is_empty() {
+            format!("nami_str_lit(\"{fmt_buf}\")")
+        } else {
+            format!("nami_format(\"{fmt_buf}\", {})", args.join(", "))
+        };
+        Ok((expr_c, temps))
+    }
+
     fn emit_println(&mut self, arg: &Expr) -> Result<(), CodegenError> {
         let ty = self.infer_expr(arg);
+        if let ExprKind::Template(parts) = &arg.kind {
+            let (fmt_c, temps) = self.emit_template_with_temps(parts)?;
+            let tmp = self.next_tmp("pstr");
+            self.write_indent();
+            writeln!(self.out, "const nami_str_t {tmp} = {fmt_c};").unwrap();
+            self.write_indent();
+            writeln!(self.out, "printf(\"%s\\n\", {tmp}.ptr);").unwrap();
+            self.write_indent();
+            writeln!(self.out, "nami_str_release({tmp});").unwrap();
+            for t in temps.into_iter().rev() {
+                self.write_indent();
+                writeln!(self.out, "nami_str_release({t});").unwrap();
+            }
+            return Ok(());
+        }
         let arg_c = self.emit_expr(arg)?;
         self.write_indent();
         match ty {
@@ -2549,7 +2642,8 @@ impl CGenerator {
                 for (i, arg) in args.iter().enumerate() {
                     rendered.push(self.emit_expr_as(arg, param_tys.get(i))?);
                 }
-                Ok(format!("{name}({})", rendered.join(", ")))
+                let call_name = c_fn_name(name);
+                Ok(format!("{call_name}({})", rendered.join(", ")))
             }
             ExprKind::Member { object, property } => {
                 let obj_ty = self.infer_expr(object);
@@ -3322,6 +3416,27 @@ fn c_mangle_part(ty: &Type) -> Result<String, CodegenError> {
     }
 }
 
+fn c_fn_name(name: &str) -> String {
+    if matches!(
+        name,
+        "main"
+            | "args"
+            | "readFile"
+            | "writeFile"
+            | "exit"
+            | "toInt"
+            | "toFloat"
+            | "toString"
+            | "toBool"
+            | "Error"
+            | "println"
+    ) {
+        name.to_string()
+    } else {
+        format!("nami_fn_{name}")
+    }
+}
+
 fn format_var_decl(mutable: bool, ty: &Type, name: &str) -> Result<String, CodegenError> {
     let base = c_type_name(ty)?;
     if mutable || matches!(ty, Type::Array(_) | Type::Map(_, _)) {
@@ -3373,9 +3488,9 @@ function main(): void {
         let program = parse(src).unwrap();
         check(&program).unwrap();
         let c = emit_c(&program).unwrap();
-        assert!(c.contains("int64_t add(int64_t a, int64_t b);"));
+        assert!(c.contains("int64_t nami_fn_add(int64_t a, int64_t b);"));
         assert!(c.contains("int main(int _nami_argc, char** _nami_argv) {"));
-        assert!(c.contains("const int64_t sum = add(INT64_C(10), INT64_C(32));"));
+        assert!(c.contains("const int64_t sum = nami_fn_add(INT64_C(10), INT64_C(32));"));
         assert!(c.contains("printf(\"%\" PRId64 \"\\n\", sum);"));
         assert!(c.contains("return 0;"));
     }

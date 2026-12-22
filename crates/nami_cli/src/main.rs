@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
 mod diagnostics;
@@ -84,7 +88,7 @@ fn main() {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("nami_out");
-            let tmp_bin = env::temp_dir().join(format!("nami_run_{}_{}", process::id(), stem));
+            let tmp_bin = reserve_temp_path(&format!("nami_run_{stem}"), "");
             build_native(&c_code, &tmp_bin);
             let status = match Command::new(&tmp_bin).status() {
                 Ok(s) => s,
@@ -310,11 +314,46 @@ fn compile_to_c(path: &Path) -> String {
     }
 }
 
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn reserve_temp_path(prefix: &str, ext: &str) -> PathBuf {
+    let dir = env::temp_dir();
+    let pid = process::id();
+    for _ in 0..32 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!("{prefix}_{pid}_{nanos:x}_{seq}{ext}"));
+        if OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+            .is_ok()
+        {
+            return candidate;
+        }
+    }
+    eprintln!("Failed to create exclusive temporary file in {}", dir.display());
+    process::exit(1);
+}
+
 fn build_native(c_code: &str, out_path: &Path) {
-    let tmp_c = env::temp_dir().join(format!("nami_build_{}.c", process::id()));
-    if let Err(err) = fs::write(&tmp_c, c_code) {
-        eprintln!("Error writing temp C file {}: {}", tmp_c.display(), err);
-        process::exit(1);
+    let tmp_c = reserve_temp_path("nami_build", ".c");
+    match OpenOptions::new().write(true).truncate(true).open(&tmp_c) {
+        Ok(mut f) => {
+            if let Err(err) = f.write_all(c_code.as_bytes()) {
+                let _ = fs::remove_file(&tmp_c);
+                eprintln!("Error writing temp C file {}: {}", tmp_c.display(), err);
+                process::exit(1);
+            }
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_c);
+            eprintln!("Error opening temp C file {}: {}", tmp_c.display(), err);
+            process::exit(1);
+        }
     }
 
     let status = Command::new("cc")

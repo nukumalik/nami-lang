@@ -109,8 +109,6 @@ const clean = "  Hello, Nami!  ".trim()
 const parts = "a,b,c".split(",")
 ```
 
-> **ARC note:** Bind returned heap strings to a local variable (`const up = p.toUpper()`) before interpolating them inside `` `...${up}...` `` so scope-based ARC frees them automatically.
-
 ## Hash Maps (`Map<K, V>`)
 
 Nami includes a built-in, open-addressing hash map `Map<K, V>` initialized with an empty `{}` literal when given a target type annotation:

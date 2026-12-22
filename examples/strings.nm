@@ -18,7 +18,6 @@ function main(): void {
   const parts = csv.split(",")
   println(`split count: ${parts.length}`)
   for (const p of parts) {
-    const up = p.toUpper()
-    println(`- ${up}`)
+    println(`- ${p.toUpper()}`)
   }
 }

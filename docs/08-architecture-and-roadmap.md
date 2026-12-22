@@ -50,7 +50,7 @@ cc -O2 -std=c11 → native binary
 ## Roadmap
 
 - **v0.2:**
-  - Extend compile-time ARC to structs containing heap fields, inline temporary strings in template interpolation, and cycle handling
+  - Extend compile-time ARC to structs containing heap fields and cycle handling
   - Fixed-width numeric types (`i32`, `u8`, `f32`)
 - **v0.3:**
   - Broader standard library (net, JSON)
