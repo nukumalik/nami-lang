@@ -38,7 +38,18 @@ pub struct Parser {
 }
 
 impl Parser {
-    pub fn new(tokens: Vec<Token>) -> Self {
+    pub fn new(mut tokens: Vec<Token>) -> Self {
+        if !matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Eof)) {
+            tokens.push(Token {
+                kind: TokenKind::Eof,
+                span: Span {
+                    line: 1,
+                    col: 1,
+                    start: 0,
+                    end: 0,
+                },
+            });
+        }
         Self { tokens, pos: 0 }
     }
 

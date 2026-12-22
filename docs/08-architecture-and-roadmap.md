@@ -37,7 +37,7 @@ cc -O2 -std=c11 → native binary
 - Primitives, structs, discriminated unions, nullable `T?`, tuples, and array headers live as **value types on the stack**.
 - Strings use **`nami_str_t` (`{ const char* ptr; int64_t* rc; }`)** with **compile-time scope-based ARC**:
   - Static string literals set `rc = NULL` (zero `malloc`, zero `free`).
-  - Heap strings from `nami_format` / `toString` start at `rc = 1`, are retained on copy, moved on `return localStr`, safely released on reassignment, and automatically released at scope exit (including per-iteration inside loops).
+  - Heap strings from `nami_format`, `toString`, `string + string`, and `arr.join(sep)` start at `rc = 1`, are retained on copy, moved on `return localStr`, safely released on reassignment, and automatically released at scope exit (including per-iteration inside loops and on `break`/`continue`).
   - Compile with `-DNAMI_ARC_DEBUG` to report `ARC_LIVE=<n>` on `stderr` at program exit (verified `ARC_LIVE=0` in tests).
 
 ## Current Limitations (v0.1)

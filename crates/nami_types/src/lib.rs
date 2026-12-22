@@ -300,20 +300,17 @@ impl TypeChecker {
                     .map(|p| resolve_type(&p.ty))
                     .collect();
                 let key = (recv_key.clone(), func.name.clone());
-                if self.methods.contains_key(&key) {
+                if let std::collections::hash_map::Entry::Vacant(e) = self.methods.entry(key.clone()) {
+                    let is_mutating = mutating_methods.contains(&key);
+                    e.insert(MethodSig {
+                        params,
+                        return_type,
+                        is_mutating,
+                    });
+                } else {
                     self.error(
                         format!("duplicate method declaration `{recv_key}.{}`", func.name),
                         func.span,
-                    );
-                } else {
-                    let is_mutating = mutating_methods.contains(&key);
-                    self.methods.insert(
-                        key,
-                        MethodSig {
-                            params,
-                            return_type,
-                            is_mutating,
-                        },
                     );
                 }
             } else {
@@ -369,7 +366,7 @@ impl TypeChecker {
         self.current_return = return_type;
         self.push_scope();
 
-        for (idx, (param, ty)) in func.params.iter().zip(param_types.into_iter()).enumerate() {
+        for (idx, (param, ty)) in func.params.iter().zip(param_types).enumerate() {
             // Inside a method, `self` mutability is auto-inferred from the body
             // (field-level `id!` immutability is still strictly enforced!).
             let mutable = is_method && idx == 0 && param.name == "self";
@@ -552,11 +549,30 @@ impl TypeChecker {
                     ExprKind::Member { object, property } => {
                         let obj_ty = self.check_expr(object);
                         let field_info = if let Type::Named(ref struct_name) = obj_ty {
-                            self.structs
-                                .get(struct_name)
-                                .and_then(|fields| fields.iter().find(|f| f.name == *property))
-                                .map(|f| (struct_name.clone(), f.immutable, f.ty.clone()))
+                            if let Some(fields) = self.structs.get(struct_name) {
+                                if let Some(f) = fields.iter().find(|f| f.name == *property) {
+                                    Some((struct_name.clone(), f.immutable, f.ty.clone()))
+                                } else {
+                                    self.error(
+                                        format!("type `{struct_name}` has no field `{property}`"),
+                                        *span,
+                                    );
+                                    None
+                                }
+                            } else {
+                                self.error(
+                                    format!("cannot assign field `{property}` on non-struct type `{struct_name}`"),
+                                    *span,
+                                );
+                                None
+                            }
                         } else {
+                            if obj_ty != Type::Unknown {
+                                self.error(
+                                    format!("cannot assign field `{property}` on type `{obj_ty}`"),
+                                    *span,
+                                );
+                            }
                             None
                         };
                         if let Some((struct_name, is_imm, field_ty)) = field_info {

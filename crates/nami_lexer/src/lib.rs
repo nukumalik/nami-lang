@@ -394,6 +394,7 @@ impl<'a> Lexer<'a> {
                 '\\' => match self.advance() {
                     Some('n') => out.push('\n'),
                     Some('t') => out.push('\t'),
+                    Some('r') => out.push('\r'),
                     Some('"') => out.push('"'),
                     Some('\\') => out.push('\\'),
                     Some(other) => out.push(other),
@@ -430,6 +431,7 @@ impl<'a> Lexer<'a> {
                     Some('n') => out.push('\n'),
                     Some('t') => out.push('\t'),
                     Some('r') => out.push('\r'),
+                    Some('"') => out.push('"'),
                     Some('`') => out.push('`'),
                     Some('$') => out.push('$'),
                     Some('\\') => out.push('\\'),
@@ -576,13 +578,13 @@ function add(a: int, b: int): int {
         let src = r#"
 // line comment
 /* block comment */
-const x = 3.14;
+const x = 3.15;
 const msg = "hi\nthere";
 const y = a ?? b;
 const ok = x >= 1.0 && y != null;
 "#;
         let tokens: Vec<TokenKind> = Lexer::new(src).tokenize().into_iter().map(|t| t.kind).collect();
-        assert!(tokens.contains(&TokenKind::FloatLit(3.14)));
+        assert!(tokens.contains(&TokenKind::FloatLit(3.15)));
         assert!(tokens.contains(&TokenKind::StringLit("hi\nthere".into())));
         assert!(tokens.contains(&TokenKind::DoubleQuestion));
         assert!(tokens.contains(&TokenKind::GtEq));

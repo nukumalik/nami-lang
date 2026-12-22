@@ -65,9 +65,9 @@ Nami does **not** require a `let self` or `mut self` annotation. Instead, the co
 
 - **Read-only method:** Does not assign to `self.*` or call another mutating method on `self`.
   - Can be called on both `const` and `let` variables.
-  - Compiles to pass-by-value in C (e.g., `const char* User_greeting(User self)`).
+  - Compiles to pass-by-value in C (e.g., `nami_str_t User_greeting(User self)`).
 - **Mutating method:** Assigns to `self.*` or calls another mutating method on `self`.
   - Can **only** be called on a `let` variable (calling it on a `const` variable or temporary value is a compile-time error).
-  - Compiles to pass-by-pointer in C (e.g., `void User_rename(User* self, const char* next)`).
+  - Compiles to pass-by-pointer in C (e.g., `void User_rename(User* self, nami_str_t next)`).
 
 > **Note:** Field-level immutability (`id!: int`) is always enforced even inside methods. Attempting `self.id = 0` is always a compile error.

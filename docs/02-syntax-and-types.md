@@ -17,7 +17,7 @@ Semicolons are optional in Nami. The lexer inserts semicolons deterministically 
 
 - Identifiers and literals (`IntLit`, `FloatLit`, `StringLit`, `TemplateEnd`, `true`, `false`, `null`)
 - Built-in type keywords (`int`, `float`, `bool`, `string`, `void`, `Error`) and postfix nullable `?`
-- `return`
+- `return`, `break`, `continue`
 - Closing delimiters `)`, `]`, `}`
 
 ### Multi-line Rules
@@ -100,7 +100,7 @@ From lowest to highest precedence:
 3. `&&`
 4. `==`, `!=`
 5. `<`, `<=`, `>`, `>=`
-6. `+`, `-` (`+` also concatenates matching `string` operands in the type checker)
+6. `+`, `-` (`+` also concatenates matching `string` operands)
 7. `*`, `/`, `%`
 8. Unary `-`, `!`
 9. Postfix calls `(...)`, member access `.prop`, indexing `[expr]`

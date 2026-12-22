@@ -221,7 +221,11 @@ impl CGenerator {
             "static inline nami_str_t nami_str_retain(nami_str_t s) {{ if (s.rc) (*s.rc)++; return s; }}"
         )
         .unwrap();
-        writeln!(self.out, "static inline void nami_str_release(nami_str_t s) {{").unwrap();
+        writeln!(
+            self.out,
+            "static inline void nami_str_release(nami_str_t s) {{"
+        )
+        .unwrap();
         writeln!(self.out, "    if (s.rc && --(*s.rc) == 0) {{").unwrap();
         writeln!(self.out, "        free(s.rc);").unwrap();
         writeln!(self.out, "        free((void*)s.ptr);").unwrap();
@@ -230,6 +234,21 @@ impl CGenerator {
         writeln!(self.out, "        #endif").unwrap();
         writeln!(self.out, "    }}").unwrap();
         writeln!(self.out, "}}").unwrap();
+        writeln!(
+            self.out,
+            "static inline nami_str_t nami_str_concat(nami_str_t a, nami_str_t b, bool drop_a, bool drop_b) {{ size_t la = strlen(a.ptr); size_t lb = strlen(b.ptr); char* buf = (char*)malloc(la + lb + 1); int64_t* rc = (int64_t*)malloc(sizeof(int64_t)); if (!buf || !rc) {{ free(buf); free(rc); if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b); return nami_str_lit(\"\"); }} memcpy(buf, a.ptr, la); memcpy(buf + la, b.ptr, lb); buf[la + lb] = '\\0'; *rc = 1; if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b);\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return (nami_str_t){{ .ptr = buf, .rc = rc }}; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline int64_t nami_div_i64(int64_t a, int64_t b) {{ if (b == 0) {{ fprintf(stderr, \"panic: division by zero\\n\"); exit(1); }} if (a == INT64_MIN && b == -1) {{ fprintf(stderr, \"panic: integer overflow\\n\"); exit(1); }} return a / b; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline int64_t nami_mod_i64(int64_t a, int64_t b) {{ if (b == 0) {{ fprintf(stderr, \"panic: modulo by zero\\n\"); exit(1); }} if (a == INT64_MIN && b == -1) {{ return 0; }} return a % b; }}"
+        )
+        .unwrap();
         writeln!(self.out).unwrap();
 
         // Core runtime types (stack value types)
@@ -316,9 +335,24 @@ impl CGenerator {
                 "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if (i < 0 || i >= a.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }} return a.data[i]; }}"
             )
             .unwrap();
+            let push_assign = if *elem_ty == Type::String {
+                "a->data[a->length++] = nami_str_retain(val);"
+            } else {
+                "a->data[a->length++] = val;"
+            };
+            let unshift_assign = if *elem_ty == Type::String {
+                "a->data[0] = nami_str_retain(val); a->length++;"
+            } else {
+                "a->data[0] = val; a->length++;"
+            };
+            let release_all = if *elem_ty == Type::String {
+                "for (int64_t i = 0; i < a->length; i++) { nami_str_release(a->data[i]); } "
+            } else {
+                ""
+            };
             writeln!(
                 self.out,
-                "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} a->data[a->length++] = val; }}"
+                "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} {push_assign} }}"
             )
             .unwrap();
             if !opt_c.is_empty() {
@@ -330,7 +364,7 @@ impl CGenerator {
             }
             writeln!(
                 self.out,
-                "static inline void {arr_name}_free({arr_name}* a) {{ if (a->heap && a->data) {{ free(a->data); a->data = NULL; a->cap = 0; a->heap = false; }} }}"
+                "static inline void {arr_name}_free({arr_name}* a) {{ if (a->heap && a->data) {{ {release_all}free(a->data); a->data = NULL; a->cap = 0; a->heap = false; }} }}"
             )
             .unwrap();
             writeln!(
@@ -340,7 +374,7 @@ impl CGenerator {
             .unwrap();
             writeln!(
                 self.out,
-                "static inline void {arr_name}_clear({arr_name}* a) {{ a->length = 0; }}"
+                "static inline void {arr_name}_clear({arr_name}* a) {{ {release_all}a->length = 0; }}"
             )
             .unwrap();
             writeln!(
@@ -350,7 +384,7 @@ impl CGenerator {
             .unwrap();
             writeln!(
                 self.out,
-                "static inline void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} a->data[0] = val; a->length++; }}"
+                "static inline void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} {unshift_assign} }}"
             )
             .unwrap();
             if !opt_c.is_empty() {
@@ -671,6 +705,13 @@ impl CGenerator {
                             self.write_indent();
                             writeln!(self.out, "{base_c} {name};").unwrap();
                             self.emit_switch_stmt(subject, arms, SwitchTarget::AssignVar(name.clone()))?;
+                            if final_ty == Type::String {
+                                self.track_arc_var(name.clone());
+                            }
+                            if *mutable && matches!(final_ty, Type::Array(_)) {
+                                let arr_c = c_type_name(&final_ty)?;
+                                self.track_arr_arc_var(name.clone(), arr_c);
+                            }
                             self.define(name.clone(), final_ty);
                             return Ok(false);
                         }
@@ -808,6 +849,13 @@ impl CGenerator {
                             self.write_indent();
                             writeln!(self.out, "return {tmp};").unwrap();
                         }
+                    } else if matches!(expected, Type::Array(_))
+                        && let ExprKind::Ident(var_name) = &expr.kind
+                    {
+                        // Move heap array ownership to caller without freeing it first
+                        self.emit_all_releases(Some(var_name));
+                        self.write_indent();
+                        writeln!(self.out, "return {val_c};").unwrap();
                     } else {
                         self.emit_all_releases(None);
                         self.write_indent();
@@ -895,12 +943,11 @@ impl CGenerator {
                         Some(ElseBranch::If(s)) => stmt_always_exits(s),
                         None => false,
                     };
-                if let Some((var, is_eq_null)) = null_check {
-                    if then_exits && !else_exits && is_eq_null {
-                        self.narrowed_non_null.insert(var);
-                    } else if !then_exits && else_exits && !is_eq_null {
-                        self.narrowed_non_null.insert(var);
-                    }
+                if let Some((var, is_eq_null)) = null_check
+                    && ((then_exits && !else_exits && is_eq_null)
+                        || (!then_exits && else_exits && !is_eq_null))
+                {
+                    self.narrowed_non_null.insert(var);
                 }
 
                 Ok(then_returns && else_returns)
@@ -1213,7 +1260,13 @@ impl CGenerator {
 
     fn emit_expr(&self, expr: &Expr) -> Result<String, CodegenError> {
         match &expr.kind {
-            ExprKind::Int(v) => Ok(format!("INT64_C({v})")),
+            ExprKind::Int(v) => {
+                if *v == i64::MIN {
+                    Ok("(-INT64_C(9223372036854775807) - 1)".to_string())
+                } else {
+                    Ok(format!("INT64_C({v})"))
+                }
+            }
             ExprKind::Float(v) => {
                 let s = format!("{v}");
                 if s.contains('.') || s.contains('e') || s.contains('E') {
@@ -1335,6 +1388,32 @@ impl CGenerator {
                         }
                     };
                     return Ok(format!("{helper}({lhs_c}, {rhs_c})"));
+                }
+
+                let lt = self.infer_expr(left);
+                let rt = self.infer_expr(right);
+                if *op == BinaryOp::Add && lt == Type::String && rt == Type::String {
+                    let drop_a = !is_borrowed_expr(left) && !matches!(left.kind, ExprKind::String(_));
+                    let drop_b = !is_borrowed_expr(right) && !matches!(right.kind, ExprKind::String(_));
+                    return Ok(format!(
+                        "nami_str_concat({}, {}, {drop_a}, {drop_b})",
+                        self.emit_expr(left)?,
+                        self.emit_expr(right)?
+                    ));
+                }
+                if *op == BinaryOp::Div && lt == Type::Int && rt == Type::Int {
+                    return Ok(format!(
+                        "nami_div_i64({}, {})",
+                        self.emit_expr(left)?,
+                        self.emit_expr(right)?
+                    ));
+                }
+                if *op == BinaryOp::Mod && lt == Type::Int && rt == Type::Int {
+                    return Ok(format!(
+                        "nami_mod_i64({}, {})",
+                        self.emit_expr(left)?,
+                        self.emit_expr(right)?
+                    ));
                 }
 
                 let op_str = match op {
@@ -1612,6 +1691,7 @@ impl CGenerator {
                 let obj = self.infer_expr(object);
                 match (obj, property.as_str()) {
                     (Type::Error, "message") => Type::String,
+                    (Type::String, "length") => Type::Int,
                     (Type::Array(_), "length") => Type::Int,
                     (Type::Named(struct_name), prop) => self
                         .structs
@@ -1723,12 +1803,34 @@ impl CGenerator {
             }
             match &target {
                 SwitchTarget::Return => {
+                    let ret_ty = self.infer_expr(&arm.body);
                     let val_c = self.emit_expr(&arm.body)?;
-                    self.write_indent();
-                    writeln!(self.out, "return {val_c};").unwrap();
+                    if ret_ty == Type::String {
+                        let tmp = self.next_tmp("swret");
+                        let init = if is_borrowed_expr(&arm.body) {
+                            format!("nami_str_retain({val_c})")
+                        } else {
+                            val_c
+                        };
+                        self.write_indent();
+                        writeln!(self.out, "const nami_str_t {tmp} = {init};").unwrap();
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(self.out, "return {tmp};").unwrap();
+                    } else {
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(self.out, "return {val_c};").unwrap();
+                    }
                 }
                 SwitchTarget::AssignVar(var_name) => {
-                    let val_c = self.emit_expr(&arm.body)?;
+                    let arm_ty = self.infer_expr(&arm.body);
+                    let raw_c = self.emit_expr(&arm.body)?;
+                    let val_c = if arm_ty == Type::String && is_borrowed_expr(&arm.body) {
+                        format!("nami_str_retain({raw_c})")
+                    } else {
+                        raw_c
+                    };
                     self.write_indent();
                     writeln!(self.out, "{var_name} = {val_c};").unwrap();
                     self.write_indent();
@@ -2264,9 +2366,39 @@ function main(): void {
         assert!(c.contains("switch (_sw_0.tag) {"));
     }
 
+    fn run_with_arc_debug(test_name: &str, src: &str) -> (String, String, bool) {
+        use std::process::Command;
+        let program = parse(src).unwrap();
+        check(&program).unwrap();
+        let c = emit_c(&program).unwrap();
+
+        let tmp_dir = std::env::temp_dir();
+        let stamp = std::process::id();
+        let c_path = tmp_dir.join(format!("nami_{test_name}_{stamp}.c"));
+        let bin_path = tmp_dir.join(format!("nami_{test_name}_{stamp}"));
+        std::fs::write(&c_path, &c).unwrap();
+
+        let status = Command::new("cc")
+            .args(["-O2", "-std=c11", "-DNAMI_ARC_DEBUG", "-o"])
+            .arg(&bin_path)
+            .arg(&c_path)
+            .status()
+            .expect("cc should compile generated C");
+        assert!(status.success(), "cc failed for {test_name}");
+
+        let output = Command::new(&bin_path).output().expect("run binary");
+        let _ = std::fs::remove_file(&c_path);
+        let _ = std::fs::remove_file(&bin_path);
+
+        (
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            output.status.success(),
+        )
+    }
+
     #[test]
     fn arc_strings_have_zero_leaks_under_debug_counter() {
-        use std::process::Command;
         let src = r#"
 function makeGreeting(name: string, n: int): string {
   let msg = `Hello, ${name} #${n}`
@@ -2284,32 +2416,55 @@ function main(): void {
   println(last)
 }
 "#;
-        let program = parse(src).unwrap();
-        check(&program).unwrap();
-        let c = emit_c(&program).unwrap();
+        let (stdout, stderr, ok) = run_with_arc_debug("arc_strings", src);
+        assert!(ok);
+        assert_eq!(stdout, "Hello, Nami #999!");
+        assert_eq!(stderr, "ARC_LIVE=0", "memory leak detected: {stderr}");
+    }
 
-        let tmp_dir = std::env::temp_dir();
-        let c_path = tmp_dir.join("nami_arc_test.c");
-        let bin_path = tmp_dir.join("nami_arc_test");
-        std::fs::write(&c_path, &c).unwrap();
+    #[test]
+    fn arc_string_array_join_concat_and_loop_break_continue_have_zero_leaks() {
+        let src = r#"
+function main(): void {
+  let items: string[] = []
+  for (let i = 0; i < 20; i = i + 1) {
+    const tag = "item-" + toString(i)
+    if (i % 2 == 0) {
+      continue
+    }
+    if (i > 9) {
+      break
+    }
+    items.push(tag)
+  }
+  const joined = items.join(", ")
+  println(joined)
+  items.clear()
+}
+"#;
+        let (stdout, stderr, ok) = run_with_arc_debug("arc_arrays_loop", src);
+        assert!(ok);
+        assert_eq!(stdout, "item-1, item-3, item-5, item-7, item-9");
+        assert_eq!(stderr, "ARC_LIVE=0", "memory leak detected: {stderr}");
+    }
 
-        let status = Command::new("cc")
-            .args(["-O2", "-std=c11", "-DNAMI_ARC_DEBUG", "-o"])
-            .arg(&bin_path)
-            .arg(&c_path)
-            .status()
-            .expect("cc should compile generated C");
-        assert!(status.success(), "cc failed");
+    #[test]
+    fn division_by_zero_panics_cleanly() {
+        let src = r#"
+function safeDiv(a: int, b: int): int {
+  return a / b
+}
 
-        let output = Command::new(&bin_path).output().expect("run binary");
-        let _ = std::fs::remove_file(&c_path);
-        let _ = std::fs::remove_file(&bin_path);
-
-        assert!(output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(stdout.trim(), "Hello, Nami #999!");
-        assert_eq!(stderr.trim(), "ARC_LIVE=0", "memory leak detected: {stderr}");
+function main(): void {
+  println(safeDiv(10, 0))
+}
+"#;
+        let (_stdout, stderr, ok) = run_with_arc_debug("div_zero", src);
+        assert!(!ok, "expected non-zero exit on division by zero");
+        assert!(
+            stderr.contains("panic: division by zero"),
+            "unexpected stderr: {stderr}"
+        );
     }
 
     #[test]

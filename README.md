@@ -25,6 +25,8 @@ cargo run -q -p nami_cli -- run examples/conversions.nm
 cargo run -q -p nami_cli -- run examples/structs.nm
 cargo run -q -p nami_cli -- run examples/unions.nm
 cargo run -q -p nami_cli -- run examples/arrays_and_loops.nm
+cargo run -q -p nami_cli -- run examples/dynamic_arrays.nm
+cargo run -q -p nami_cli -- run examples/arc_strings.nm
 
 # Run the compiler test suite
 cargo test --workspace
