@@ -458,9 +458,7 @@ impl<'a> Lexer<'a> {
         while let Some(c) = self.peek() {
             if c.is_ascii_digit() {
                 self.advance();
-            } else if c == '.'
-                && !is_float
-                && self.peek_next().is_some_and(|n| n.is_ascii_digit())
+            } else if c == '.' && !is_float && self.peek_next().is_some_and(|n| n.is_ascii_digit())
             {
                 is_float = true;
                 self.advance();
@@ -557,7 +555,11 @@ function add(a: int, b: int): int {
   return a + b;
 }
 "#;
-        let tokens: Vec<TokenKind> = Lexer::new(src).tokenize().into_iter().map(|t| t.kind).collect();
+        let tokens: Vec<TokenKind> = Lexer::new(src)
+            .tokenize()
+            .into_iter()
+            .map(|t| t.kind)
+            .collect();
         assert_eq!(
             tokens,
             vec![
@@ -597,7 +599,11 @@ const msg = "hi\nthere";
 const y = a ?? b;
 const ok = x >= 1.0 && y != null;
 "#;
-        let tokens: Vec<TokenKind> = Lexer::new(src).tokenize().into_iter().map(|t| t.kind).collect();
+        let tokens: Vec<TokenKind> = Lexer::new(src)
+            .tokenize()
+            .into_iter()
+            .map(|t| t.kind)
+            .collect();
         assert!(tokens.contains(&TokenKind::FloatLit(3.15)));
         assert!(tokens.contains(&TokenKind::StringLit("hi\nthere".into())));
         assert!(tokens.contains(&TokenKind::DoubleQuestion));
@@ -658,7 +664,11 @@ const ok = x >= 1.0 && y != null;
     #[test]
     fn inserts_semicolons_go_style() {
         let src = "const x = 1\nlet y = x +\n  2\nreturn\n";
-        let tokens: Vec<TokenKind> = Lexer::new(src).tokenize().into_iter().map(|t| t.kind).collect();
+        let tokens: Vec<TokenKind> = Lexer::new(src)
+            .tokenize()
+            .into_iter()
+            .map(|t| t.kind)
+            .collect();
         assert_eq!(
             tokens,
             vec![

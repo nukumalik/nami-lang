@@ -13,6 +13,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - name: Format check
+        run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
@@ -22,4 +24,19 @@ jobs:
           for f in examples/*.nm; do
             echo "=== $f ==="
             cargo run -q -p nami_cli -- run "$f"
+          done
+      - name: ARC leak & ASan/UBSan check on examples
+        run: |
+          set -euo pipefail
+          for f in examples/*.nm; do
+            echo "=== ARC+ASan: $f ==="
+            tmp_c=$(mktemp /tmp/nami_ci_XXXXXX.c)
+            tmp_bin=$(mktemp /tmp/nami_ci_XXXXXX)
+            cargo run -q -p nami_cli -- emit-c "$f" > "$tmp_c"
+            cc -O1 -g -std=c11 -DNAMI_ARC_DEBUG -fsanitize=address,undefined -fno-omit-frame-pointer "$tmp_c" -o "$tmp_bin"
+            err_out=$(mktemp /tmp/nami_ci_err_XXXXXX)
+            "$tmp_bin" > /dev/null 2> "$err_out"
+            cat "$err_out"
+            grep -qx "ARC_LIVE=0" "$err_out"
+            rm -f "$tmp_c" "$tmp_bin" "$err_out"
           done

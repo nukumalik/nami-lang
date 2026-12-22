@@ -90,7 +90,12 @@ fn main() {
                 .unwrap_or("nami_out");
             let tmp_bin = reserve_temp_path(&format!("nami_run_{stem}"), "");
             build_native(&c_code, &tmp_bin);
-            let status = match Command::new(&tmp_bin).status() {
+            let pass_args: &[String] = if let Some(pos) = rest_args.iter().position(|a| a == "--") {
+                &rest_args[pos + 1..]
+            } else {
+                rest_args
+            };
+            let status = match Command::new(&tmp_bin).args(pass_args).status() {
                 Ok(s) => s,
                 Err(err) => {
                     let _ = fs::remove_file(&tmp_bin);
@@ -171,8 +176,8 @@ impl ModuleLoader {
     }
 
     fn load(&mut self, path: &Path) -> Result<(), String> {
-        let canon = fs::canonicalize(path)
-            .map_err(|e| format!("Error reading {}: {e}", path.display()))?;
+        let canon =
+            fs::canonicalize(path).map_err(|e| format!("Error reading {}: {e}", path.display()))?;
 
         if self.loaded.contains(&canon) {
             return Ok(());
@@ -363,7 +368,10 @@ fn reserve_temp_path(prefix: &str, ext: &str) -> PathBuf {
             return candidate;
         }
     }
-    eprintln!("Failed to create exclusive temporary file in {}", dir.display());
+    eprintln!(
+        "Failed to create exclusive temporary file in {}",
+        dir.display()
+    );
     process::exit(1);
 }
 

@@ -13,13 +13,7 @@ pub fn should_use_color() -> bool {
     env::var_os("NO_COLOR").is_none() && io::stderr().is_terminal()
 }
 
-pub fn format_diagnostic(
-    kind: &str,
-    path: &Path,
-    src: &str,
-    span: Span,
-    message: &str,
-) -> String {
+pub fn format_diagnostic(kind: &str, path: &Path, src: &str, span: Span, message: &str) -> String {
     format_diagnostic_colored(kind, path, src, span, message, should_use_color())
 }
 
@@ -42,7 +36,12 @@ pub fn format_diagnostic_colored(
     let header_label = paint(BOLD_RED, &format!("error[{kind}]"));
     let header_msg = paint(BOLD, &format!(": {message}"));
     let arrow = paint(BOLD_BLUE, "-->");
-    let mut out = format!("{header_label}{header_msg}\n  {arrow} {}:{}:{}\n", path.display(), span.line, span.col);
+    let mut out = format!(
+        "{header_label}{header_msg}\n  {arrow} {}:{}:{}\n",
+        path.display(),
+        span.line,
+        span.col
+    );
 
     if span.line == 0 {
         return out;
@@ -136,7 +135,8 @@ error[type]: type mismatch: expected `int`, got `string`
             start: 15,
             end: 20,
         };
-        let rendered = format_diagnostic_colored("type", Path::new("a.nm"), src, span, "boom", true);
+        let rendered =
+            format_diagnostic_colored("type", Path::new("a.nm"), src, span, "boom", true);
         assert!(rendered.contains("\x1b[1;31merror[type]\x1b[0m"));
         assert!(rendered.contains("\x1b[1;34m-->\x1b[0m"));
         assert!(rendered.contains("\x1b[1;31m^^^^^\x1b[0m"));
@@ -151,8 +151,14 @@ error[type]: type mismatch: expected `int`, got `string`
             start: 9,
             end: 9,
         };
-        let rendered =
-            format_diagnostic_colored("parse", Path::new("t.nm"), src, span, "unexpected EOF", false);
+        let rendered = format_diagnostic_colored(
+            "parse",
+            Path::new("t.nm"),
+            src,
+            span,
+            "unexpected EOF",
+            false,
+        );
         assert!(rendered.contains("error[parse]: unexpected EOF"));
         assert!(rendered.contains(" 1 | let a = 1"));
         assert!(rendered.contains("   |          ^"));

@@ -1,0 +1,921 @@
+use super::*;
+
+impl CGenerator {
+    pub(super) fn emit_hof_var_decl(
+        &mut self,
+        name: &str,
+        value: &Expr,
+    ) -> Result<Option<Type>, CodegenError> {
+        let ExprKind::Call { callee, args } = &value.kind else {
+            return Ok(None);
+        };
+        let ExprKind::Member { object, property } = &callee.kind else {
+            return Ok(None);
+        };
+        if !matches!(property.as_str(), "map" | "filter" | "find") || args.len() != 1 {
+            return Ok(None);
+        }
+        let ExprKind::Arrow { param, body } = &args[0].kind else {
+            return Ok(None);
+        };
+        let Type::Array(elem_ty) = self.infer_expr(object) else {
+            return Ok(None);
+        };
+        let obj_c = self.emit_expr(object)?;
+        let idx_tmp = self.next_tmp("i");
+
+        match property.as_str() {
+            "map" => {
+                let out_elem_ty =
+                    self.infer_expr_with_bindings(body, &[(param.clone(), (*elem_ty).clone())]);
+                let out_arr_ty = Type::Array(Box::new(out_elem_ty.clone()));
+                let arr_c = c_type_name(&out_arr_ty)?;
+                self.extra_array_defs
+                    .push((arr_c.clone(), out_elem_ty.clone()));
+                let out_elem_c = c_type_name(&out_elem_ty)?;
+                let _ = out_elem_c;
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "{arr_c} {name} = ({arr_c}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }};"
+                )
+                .unwrap();
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                )
+                .unwrap();
+                self.indent += 1;
+                self.push_scope();
+                let decl = format_var_decl(false, &elem_ty, param)?;
+                self.write_indent();
+                writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                self.define(param.clone(), (*elem_ty).clone());
+                let body_c = self.emit_expr(body)?;
+                if out_elem_ty == Type::String
+                    && !is_borrowed_expr(body)
+                    && !matches!(body.kind, ExprKind::String(_))
+                {
+                    let tmp = self.next_tmp("mstr");
+                    self.write_indent();
+                    writeln!(self.out, "const nami_str_t {tmp} = {body_c};").unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "{arr_c}_push(&{name}, {tmp});").unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "nami_str_release({tmp});").unwrap();
+                } else {
+                    self.write_indent();
+                    writeln!(self.out, "{arr_c}_push(&{name}, {body_c});").unwrap();
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                self.track_owned_var(name.to_string(), out_arr_ty.clone());
+                self.define(name.to_string(), out_arr_ty.clone());
+                Ok(Some(out_arr_ty))
+            }
+            "filter" => {
+                let out_arr_ty = Type::Array(elem_ty.clone());
+                let arr_c = c_type_name(&out_arr_ty)?;
+                self.extra_array_defs
+                    .push((arr_c.clone(), (*elem_ty).clone()));
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "{arr_c} {name} = ({arr_c}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }};"
+                )
+                .unwrap();
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                )
+                .unwrap();
+                self.indent += 1;
+                self.push_scope();
+                let decl = format_var_decl(false, &elem_ty, param)?;
+                self.write_indent();
+                writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                self.define(param.clone(), (*elem_ty).clone());
+                let cond_c = self.emit_expr(body)?;
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "if ({cond_c}) {{ {arr_c}_push(&{name}, {param}); }}"
+                )
+                .unwrap();
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                self.track_owned_var(name.to_string(), out_arr_ty.clone());
+                self.define(name.to_string(), out_arr_ty.clone());
+                Ok(Some(out_arr_ty))
+            }
+            "find" => {
+                let opt_ty = Type::Nullable(elem_ty.clone());
+                let opt_c = c_type_name(&opt_ty)?;
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "{opt_c} {name} = ({opt_c}){{ .has_value = false }};"
+                )
+                .unwrap();
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                )
+                .unwrap();
+                self.indent += 1;
+                self.push_scope();
+                let decl = format_var_decl(false, &elem_ty, param)?;
+                self.write_indent();
+                writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                self.define(param.clone(), (*elem_ty).clone());
+                let cond_c = self.emit_expr(body)?;
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "if ({cond_c}) {{ {name} = ({opt_c}){{ .has_value = true, .value = {param} }}; break; }}"
+                )
+                .unwrap();
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                self.define(name.to_string(), opt_ty.clone());
+                Ok(Some(opt_ty))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn format_fn_signature(&self, func: &FunctionDecl) -> Result<String, CodegenError> {
+        let ret_ty = func
+            .return_type
+            .as_ref()
+            .map(resolve_type)
+            .unwrap_or(Type::Void);
+        let c_ret = c_type_name(&ret_ty)?;
+        let (c_name, is_mutating_method) = if let Some(ref recv_expr) = func.receiver {
+            let recv_key = type_key(&resolve_type(recv_expr));
+            let is_mut = !self.ref_types.contains(&recv_key)
+                && self
+                    .mutating_methods
+                    .contains(&(recv_key.clone(), func.name.clone()));
+            (format!("{recv_key}_{}", func.name), is_mut)
+        } else {
+            (c_fn_name(&func.name), false)
+        };
+        let mut params = Vec::new();
+        for (idx, p) in func.params.iter().enumerate() {
+            let p_ty = resolve_type(&p.ty);
+            let base = c_type_name(&p_ty)?;
+            if func.receiver.is_some() && idx == 0 && p.name == "self" {
+                if is_mutating_method {
+                    params.push(format!("{base}* self"));
+                } else {
+                    params.push(format!("{base} self"));
+                }
+            } else {
+                params.push(format!("{base} {}", p.name));
+            }
+        }
+        let param_list = if params.is_empty() {
+            "void".to_string()
+        } else {
+            params.join(", ")
+        };
+        Ok(format!("{c_ret} {c_name}({param_list})"))
+    }
+
+    pub(super) fn emit_function(&mut self, func: &FunctionDecl) -> Result<(), CodegenError> {
+        self.in_main = func.receiver.is_none() && func.name == "main";
+        self.self_is_ptr = func.receiver.as_ref().is_some_and(|r| {
+            let recv_key = type_key(&resolve_type(r));
+            self.ref_types.contains(&recv_key)
+                || self
+                    .mutating_methods
+                    .contains(&(recv_key, func.name.clone()))
+        });
+        self.current_return_ty = func
+            .return_type
+            .as_ref()
+            .map(resolve_type)
+            .unwrap_or(Type::Void);
+        self.narrowed_non_null.clear();
+
+        if self.in_main {
+            writeln!(self.out, "int main(int _nami_argc, char** _nami_argv) {{").unwrap();
+            writeln!(self.out, "    nami_argc = _nami_argc;").unwrap();
+            writeln!(self.out, "    nami_argv = _nami_argv;").unwrap();
+        } else {
+            let sig = self.format_fn_signature(func)?;
+            writeln!(self.out, "{sig} {{").unwrap();
+        }
+
+        self.indent += 1;
+        self.push_scope();
+        for p in &func.params {
+            self.define(p.name.clone(), resolve_type(&p.ty));
+        }
+
+        let always_returns = self.emit_block_stmts(&func.body)?;
+        if !always_returns {
+            self.emit_top_scope_releases();
+        }
+
+        if self.in_main {
+            writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
+            self.write_indent();
+            writeln!(
+                self.out,
+                "fprintf(stderr, \"ARC_LIVE=%\" PRId64 \"\\n\", nami_arc_live);"
+            )
+            .unwrap();
+            writeln!(self.out, "#endif").unwrap();
+            self.write_indent();
+            writeln!(self.out, "return 0;").unwrap();
+        }
+
+        self.pop_scope();
+        self.indent -= 1;
+        writeln!(self.out, "}}").unwrap();
+        self.in_main = false;
+        self.self_is_ptr = false;
+        self.narrowed_non_null.clear();
+        Ok(())
+    }
+
+    pub(super) fn emit_block_stmts(&mut self, block: &Block) -> Result<bool, CodegenError> {
+        let mut always_returns = false;
+        for stmt in &block.stmts {
+            if self.emit_stmt(stmt)? {
+                always_returns = true;
+            }
+        }
+        Ok(always_returns)
+    }
+
+    pub(super) fn emit_stmt(&mut self, stmt: &Stmt) -> Result<bool, CodegenError> {
+        match stmt {
+            Stmt::VarDecl {
+                mutable,
+                pattern,
+                ty,
+                value,
+                ..
+            } => {
+                match pattern {
+                    BindingPattern::Ident(name) => {
+                        if self.emit_hof_var_decl(name, value)?.is_some() {
+                            return Ok(false);
+                        }
+                        if let ExprKind::Try { expr: inner } = &value.kind {
+                            let inner_ty = self.infer_expr(inner);
+                            let inner_c = self.emit_expr(inner)?;
+                            let tmp = self.next_tmp("try");
+                            let inner_c_ty = c_type_name(&inner_ty)?;
+                            self.write_indent();
+                            writeln!(self.out, "const {inner_c_ty} {tmp} = {inner_c};").unwrap();
+
+                            let unwrapped_ty = match &inner_ty {
+                                Type::Tuple(elems)
+                                    if elems.len() == 2
+                                        && matches!(&elems[1], Type::Nullable(e) if **e == Type::Error) =>
+                                {
+                                    let ret_ty = self.current_return_ty.clone();
+                                    let ret_c = c_type_name(&ret_ty)?;
+                                    let zero_c = match &ret_ty {
+                                        Type::Tuple(r) => c_zero_value(&r[0])?,
+                                        _ => "0".to_string(),
+                                    };
+                                    self.write_indent();
+                                    writeln!(self.out, "if ({tmp}.v1.has_value) {{").unwrap();
+                                    self.indent += 1;
+                                    self.emit_all_releases(None);
+                                    self.write_indent();
+                                    writeln!(
+                                        self.out,
+                                        "return ({ret_c}){{ .v0 = {zero_c}, .v1 = {tmp}.v1 }};"
+                                    )
+                                    .unwrap();
+                                    self.indent -= 1;
+                                    self.write_indent();
+                                    writeln!(self.out, "}}").unwrap();
+
+                                    let val_ty = elems[0].clone();
+                                    let decl = format_var_decl(*mutable, &val_ty, name)?;
+                                    self.write_indent();
+                                    writeln!(self.out, "{decl} = {tmp}.v0;").unwrap();
+                                    val_ty
+                                }
+                                Type::Nullable(unwrapped) => {
+                                    let ret_c = c_type_name(&self.current_return_ty)?;
+                                    self.write_indent();
+                                    writeln!(self.out, "if (!{tmp}.has_value) {{").unwrap();
+                                    self.indent += 1;
+                                    self.emit_all_releases(None);
+                                    self.write_indent();
+                                    writeln!(self.out, "return ({ret_c}){{ .has_value = false }};")
+                                        .unwrap();
+                                    self.indent -= 1;
+                                    self.write_indent();
+                                    writeln!(self.out, "}}").unwrap();
+
+                                    let val_ty = (**unwrapped).clone();
+                                    let decl = format_var_decl(*mutable, &val_ty, name)?;
+                                    self.write_indent();
+                                    writeln!(self.out, "{decl} = {tmp}.value;").unwrap();
+                                    val_ty
+                                }
+                                other => {
+                                    return Err(CodegenError {
+                                        message: format!(
+                                            "`?` codegen does not support type `{other}`"
+                                        ),
+                                    });
+                                }
+                            };
+                            self.track_owned_var(name.clone(), unwrapped_ty.clone());
+                            self.define(name.clone(), unwrapped_ty);
+                            return Ok(false);
+                        }
+                        if let ExprKind::Switch { subject, arms } = &value.kind {
+                            let inferred = self.infer_expr(value);
+                            let final_ty = ty.as_ref().map(resolve_type).unwrap_or(inferred);
+                            let base_c = c_type_name(&final_ty)?;
+                            self.write_indent();
+                            writeln!(self.out, "{base_c} {name};").unwrap();
+                            self.emit_switch_stmt(
+                                subject,
+                                arms,
+                                SwitchTarget::AssignVar(name.clone()),
+                            )?;
+                            self.track_owned_var(name.clone(), final_ty.clone());
+                            self.define(name.clone(), final_ty);
+                            return Ok(false);
+                        }
+                        let inferred = self.infer_expr(value);
+                        let final_ty = ty.as_ref().map(resolve_type).unwrap_or(inferred.clone());
+                        let decl = if self.type_has_heap(&final_ty) && final_ty != Type::String {
+                            format!("{} {name}", c_type_name(&final_ty)?)
+                        } else {
+                            format_var_decl(*mutable, &final_ty, name)?
+                        };
+                        let (raw_val_c, hoisted_temps) =
+                            if let ExprKind::Template(parts) = &value.kind {
+                                self.emit_template_with_temps(parts)?
+                            } else {
+                                (self.emit_expr_as(value, Some(&final_ty))?, Vec::new())
+                            };
+                        let val_c = if self.needs_retain_after_emit_as(value, &inferred, &final_ty)
+                        {
+                            self.retain_expr_for_type(&final_ty, &raw_val_c)?
+                        } else {
+                            raw_val_c
+                        };
+                        self.write_indent();
+                        writeln!(self.out, "{decl} = {val_c};").unwrap();
+                        for t in hoisted_temps.into_iter().rev() {
+                            self.write_indent();
+                            writeln!(self.out, "nami_str_release({t});").unwrap();
+                        }
+                        self.track_owned_var(name.clone(), final_ty.clone());
+                        self.define(name.clone(), final_ty);
+                    }
+                    BindingPattern::Tuple(names) => {
+                        let val_ty = self.infer_expr(value);
+                        let Type::Tuple(ref elems) = val_ty else {
+                            return Err(CodegenError {
+                                message: format!(
+                                    "cannot destructure non-tuple type `{val_ty}` in C codegen"
+                                ),
+                            });
+                        };
+                        let tuple_c_ty = c_type_name(&val_ty)?;
+                        let tmp = self.next_tmp("tuple");
+                        let val_c = self.emit_expr_as(value, Some(&val_ty))?;
+                        self.write_indent();
+                        writeln!(self.out, "const {tuple_c_ty} {tmp} = {val_c};").unwrap();
+
+                        for (idx, name) in names.iter().enumerate() {
+                            let elem_ty = elems[idx].clone();
+                            let decl = if self.type_has_heap(&elem_ty) && elem_ty != Type::String {
+                                format!("{} {name}", c_type_name(&elem_ty)?)
+                            } else {
+                                format_var_decl(*mutable, &elem_ty, name)?
+                            };
+                            self.write_indent();
+                            writeln!(self.out, "{decl} = {tmp}.v{idx};").unwrap();
+                            self.track_owned_var(name.clone(), elem_ty.clone());
+                            self.define(name.clone(), elem_ty);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let ExprKind::Index { object, index } = &target.kind {
+                    let obj_c = self.emit_expr(object)?;
+                    let idx_c = self.emit_expr(index)?;
+                    let val_c = self.emit_expr(value)?;
+                    let tmp_idx = self.next_tmp("idx");
+                    self.write_indent();
+                    writeln!(self.out, "const int64_t {tmp_idx} = {idx_c};").unwrap();
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "if ({tmp_idx} < 0 || {tmp_idx} >= {obj_c}.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }}"
+                    )
+                    .unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "{obj_c}.data[{tmp_idx}] = {val_c};").unwrap();
+                    return Ok(false);
+                }
+                let target_ty = self.infer_expr(target);
+                let value_ty = self.infer_expr(value);
+                let lhs = self.emit_expr(target)?;
+                let raw_rhs = self.emit_expr_as(value, Some(&target_ty))?;
+                let needs_release = self.type_has_heap(&target_ty)
+                    && (matches!(&target.kind, ExprKind::Member { .. })
+                        || matches!(&target.kind, ExprKind::Ident(var_name) if self.is_owned_var(var_name)));
+                if needs_release {
+                    let rhs = if self.needs_retain_after_emit_as(value, &value_ty, &target_ty) {
+                        self.retain_expr_for_type(&target_ty, &raw_rhs)?
+                    } else {
+                        raw_rhs
+                    };
+                    let tmp = self.next_tmp("assign");
+                    let target_c = c_type_name(&target_ty)?;
+                    self.write_indent();
+                    writeln!(self.out, "const {target_c} {tmp} = {rhs};").unwrap();
+                    if let Some(rel) = self.release_stmt_for_type(&target_ty, &lhs)? {
+                        self.write_indent();
+                        writeln!(self.out, "{rel}").unwrap();
+                    }
+                    self.write_indent();
+                    writeln!(self.out, "{lhs} = {tmp};").unwrap();
+                    return Ok(false);
+                }
+                self.write_indent();
+                writeln!(self.out, "{lhs} = {raw_rhs};").unwrap();
+                Ok(false)
+            }
+            Stmt::Return { value, .. } => {
+                if !self.in_main
+                    && let Some(expr) = value
+                    && let ExprKind::Switch { subject, arms } = &expr.kind
+                {
+                    self.emit_switch_stmt(subject, arms, SwitchTarget::Return)?;
+                    return Ok(true);
+                }
+                if self.in_main {
+                    self.emit_all_releases(None);
+                    writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "fprintf(stderr, \"ARC_LIVE=%\" PRId64 \"\\n\", nami_arc_live);"
+                    )
+                    .unwrap();
+                    writeln!(self.out, "#endif").unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "return 0;").unwrap();
+                } else if let Some(expr) = value {
+                    let expected = self.current_return_ty.clone();
+                    let val_c = self.emit_expr_as(expr, Some(&expected))?;
+                    if self.type_has_heap(&expected) {
+                        if let ExprKind::Ident(var_name) = &expr.kind {
+                            if self.is_owned_var(var_name) {
+                                // Move ownership out to caller without extra retain/release!
+                                self.emit_all_releases(Some(var_name));
+                                self.write_indent();
+                                writeln!(self.out, "return {val_c};").unwrap();
+                            } else {
+                                let retained = self.retain_expr_for_type(&expected, &val_c)?;
+                                self.emit_all_releases(None);
+                                self.write_indent();
+                                writeln!(self.out, "return {retained};").unwrap();
+                            }
+                        } else {
+                            let tmp = self.next_tmp("ret");
+                            let ret_c = c_type_name(&expected)?;
+                            let init = if is_borrowed_expr(expr) {
+                                self.retain_expr_for_type(&expected, &val_c)?
+                            } else {
+                                val_c
+                            };
+                            self.write_indent();
+                            writeln!(self.out, "const {ret_c} {tmp} = {init};").unwrap();
+                            self.emit_all_releases(None);
+                            self.write_indent();
+                            writeln!(self.out, "return {tmp};").unwrap();
+                        }
+                    } else {
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(self.out, "return {val_c};").unwrap();
+                    }
+                } else {
+                    self.emit_all_releases(None);
+                    self.write_indent();
+                    writeln!(self.out, "return;").unwrap();
+                }
+                Ok(true)
+            }
+            Stmt::If {
+                condition,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                let null_check = extract_null_check(condition);
+                let cond_c = self.emit_expr(condition)?;
+                self.write_indent();
+                writeln!(self.out, "if ({cond_c}) {{").unwrap();
+
+                let saved_narrow = self.narrowed_non_null.clone();
+                if let Some((ref var, is_eq_null)) = null_check
+                    && !is_eq_null
+                {
+                    self.narrowed_non_null.insert(var.clone());
+                }
+                self.indent += 1;
+                self.push_scope();
+                let then_returns = self.emit_block_stmts(then_block)?;
+                if !then_returns {
+                    self.emit_top_scope_releases();
+                }
+                self.pop_scope();
+                self.indent -= 1;
+
+                self.narrowed_non_null = saved_narrow.clone();
+                self.write_indent();
+                let else_returns = match else_branch {
+                    None => {
+                        writeln!(self.out, "}}").unwrap();
+                        false
+                    }
+                    Some(ElseBranch::Block(else_block)) => {
+                        if let Some((ref var, is_eq_null)) = null_check
+                            && is_eq_null
+                        {
+                            self.narrowed_non_null.insert(var.clone());
+                        }
+                        writeln!(self.out, "}} else {{").unwrap();
+                        self.indent += 1;
+                        self.push_scope();
+                        let r = self.emit_block_stmts(else_block)?;
+                        if !r {
+                            self.emit_top_scope_releases();
+                        }
+                        self.pop_scope();
+                        self.indent -= 1;
+                        self.write_indent();
+                        writeln!(self.out, "}}").unwrap();
+                        r
+                    }
+                    Some(ElseBranch::If(else_if)) => {
+                        if let Some((ref var, is_eq_null)) = null_check
+                            && is_eq_null
+                        {
+                            self.narrowed_non_null.insert(var.clone());
+                        }
+                        write!(self.out, "}} else ").unwrap();
+                        let saved_indent = self.indent;
+                        self.indent = 0;
+                        let r = self.emit_stmt(else_if)?;
+                        self.indent = saved_indent;
+                        r
+                    }
+                };
+
+                self.narrowed_non_null = saved_narrow;
+                let then_exits = then_returns || block_always_exits(then_block);
+                let else_exits = else_returns
+                    || match else_branch {
+                        Some(ElseBranch::Block(b)) => block_always_exits(b),
+                        Some(ElseBranch::If(s)) => stmt_always_exits(s),
+                        None => false,
+                    };
+                if let Some((var, is_eq_null)) = null_check
+                    && ((then_exits && !else_exits && is_eq_null)
+                        || (!then_exits && else_exits && !is_eq_null))
+                {
+                    self.narrowed_non_null.insert(var);
+                }
+
+                Ok(then_returns && else_returns)
+            }
+            Stmt::While {
+                condition, body, ..
+            } => {
+                let cond_c = self.emit_expr(condition)?;
+                self.write_indent();
+                writeln!(self.out, "while ({cond_c}) {{").unwrap();
+                self.indent += 1;
+                self.push_scope();
+                self.loop_arc_markers.push(self.owned_scopes.len() - 1);
+                self.loop_continue_labels.push(None);
+                let body_returns = self.emit_block_stmts(body)?;
+                if !body_returns {
+                    self.emit_top_scope_releases();
+                }
+                self.loop_continue_labels.pop();
+                self.loop_arc_markers.pop();
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                Ok(false)
+            }
+            Stmt::ForOf {
+                mutable,
+                binding,
+                iterable,
+                body,
+                ..
+            } => {
+                let iter_ty = self.infer_expr(iterable);
+                let elem_ty = match iter_ty {
+                    Type::Array(inner) => *inner,
+                    other => {
+                        return Err(CodegenError {
+                            message: format!("for..of codegen requires array type, got `{other}`"),
+                        });
+                    }
+                };
+                let iter_c = self.emit_expr(iterable)?;
+                let idx_tmp = self.next_tmp("i");
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "for (int64_t {idx_tmp} = 0; {idx_tmp} < {iter_c}.length; {idx_tmp}++) {{"
+                )
+                .unwrap();
+                self.indent += 1;
+                self.push_scope();
+                self.loop_arc_markers.push(self.owned_scopes.len() - 1);
+                self.loop_continue_labels.push(None);
+                let decl = format_var_decl(*mutable, &elem_ty, binding)?;
+                self.write_indent();
+                writeln!(self.out, "{decl} = {iter_c}.data[{idx_tmp}];").unwrap();
+                self.define(binding.clone(), elem_ty);
+                let body_returns = self.emit_block_stmts(body)?;
+                if !body_returns {
+                    self.emit_top_scope_releases();
+                }
+                self.loop_continue_labels.pop();
+                self.loop_arc_markers.pop();
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                Ok(false)
+            }
+            Stmt::ForClassic {
+                init,
+                condition,
+                update,
+                body,
+                ..
+            } => {
+                let cont_label = self.next_tmp("cont");
+                self.write_indent();
+                writeln!(self.out, "{{").unwrap();
+                self.indent += 1;
+                self.push_scope();
+                if let Some(init_stmt) = init {
+                    self.emit_stmt(init_stmt)?;
+                }
+                let cond_c = if let Some(c) = condition {
+                    self.emit_expr(c)?
+                } else {
+                    "true".to_string()
+                };
+                self.write_indent();
+                writeln!(self.out, "while ({cond_c}) {{").unwrap();
+                self.indent += 1;
+                self.push_scope();
+                self.loop_arc_markers.push(self.owned_scopes.len() - 1);
+                self.loop_continue_labels.push(Some(cont_label.clone()));
+                let body_returns = self.emit_block_stmts(body)?;
+                if !body_returns {
+                    self.emit_top_scope_releases();
+                }
+                self.loop_continue_labels.pop();
+                self.loop_arc_markers.pop();
+                self.pop_scope();
+                self.write_indent();
+                writeln!(self.out, "{cont_label}: ;").unwrap();
+                if let Some(upd_stmt) = update {
+                    self.emit_stmt(upd_stmt)?;
+                }
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                self.emit_top_scope_releases();
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                Ok(false)
+            }
+            Stmt::Break { .. } => {
+                self.emit_loop_releases();
+                self.write_indent();
+                writeln!(self.out, "break;").unwrap();
+                Ok(false)
+            }
+            Stmt::Continue { .. } => {
+                self.emit_loop_releases();
+                self.write_indent();
+                if let Some(Some(label)) = self.loop_continue_labels.last() {
+                    writeln!(self.out, "goto {label};").unwrap();
+                } else {
+                    writeln!(self.out, "continue;").unwrap();
+                }
+                Ok(false)
+            }
+            Stmt::Expr(expr) => {
+                if let ExprKind::Call { callee, args } = &expr.kind
+                    && let ExprKind::Member { object, property } = &callee.kind
+                    && property == "forEach"
+                    && args.len() == 1
+                    && let ExprKind::Arrow { param, body } = &args[0].kind
+                    && let Type::Array(elem_ty) = self.infer_expr(object)
+                {
+                    let obj_c = self.emit_expr(object)?;
+                    let idx_tmp = self.next_tmp("i");
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                    )
+                    .unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    let decl = format_var_decl(false, &elem_ty, param)?;
+                    self.write_indent();
+                    writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                    self.define(param.clone(), (*elem_ty).clone());
+                    if let ExprKind::Call {
+                        callee: bc,
+                        args: ba,
+                    } = &body.kind
+                        && let ExprKind::Ident(bn) = &bc.kind
+                        && bn == "println"
+                        && ba.len() == 1
+                    {
+                        self.emit_println(&ba[0])?;
+                    } else {
+                        let bc = self.emit_expr(body)?;
+                        self.write_indent();
+                        writeln!(self.out, "{bc};").unwrap();
+                    }
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                    return Ok(false);
+                }
+                if let ExprKind::Switch { subject, arms } = &expr.kind {
+                    self.emit_switch_stmt(subject, arms, SwitchTarget::Discard)?;
+                    return Ok(false);
+                }
+                if let ExprKind::Call { callee, args } = &expr.kind
+                    && let ExprKind::Ident(name) = &callee.kind
+                    && name == "println"
+                {
+                    if args.len() != 1 {
+                        return Err(CodegenError {
+                            message: format!("println expects 1 argument, got {}", args.len()),
+                        });
+                    }
+                    self.emit_println(&args[0])?;
+                    return Ok(false);
+                }
+                let expr_c = self.emit_expr(expr)?;
+                self.write_indent();
+                writeln!(self.out, "{expr_c};").unwrap();
+                Ok(false)
+            }
+        }
+    }
+
+    pub(super) fn emit_switch_stmt(
+        &mut self,
+        subject: &Expr,
+        arms: &[SwitchArm],
+        target: SwitchTarget,
+    ) -> Result<(), CodegenError> {
+        let subj_ty = self.infer_expr(subject);
+        let Type::Named(union_name) = subj_ty else {
+            return Err(CodegenError {
+                message: format!("switch subject must be a union type, got `{subj_ty}`"),
+            });
+        };
+        let union_info = self
+            .unions
+            .get(&union_name)
+            .cloned()
+            .ok_or_else(|| CodegenError {
+                message: format!("unknown union type `{union_name}`"),
+            })?;
+        let subj_c = self.emit_expr(subject)?;
+        let tmp_subj = self.next_tmp("sw");
+        self.write_indent();
+        writeln!(self.out, "const {union_name} {tmp_subj} = {subj_c};").unwrap();
+        self.write_indent();
+        writeln!(self.out, "switch ({tmp_subj}.tag) {{").unwrap();
+        self.indent += 1;
+
+        for arm in arms {
+            let (idx, variant) = union_info
+                .variants
+                .iter()
+                .enumerate()
+                .find(|(_, v)| v.tag_value == arm.tag_value)
+                .ok_or_else(|| CodegenError {
+                    message: format!("unknown variant in switch on `{union_name}`"),
+                })?;
+
+            self.write_indent();
+            writeln!(self.out, "case {idx}: {{").unwrap();
+            self.indent += 1;
+            self.push_scope();
+            for b_name in &arm.bindings {
+                if let Some((_, fty)) = variant.fields.iter().find(|(n, _)| n == b_name) {
+                    let decl = format_var_decl(false, fty, b_name)?;
+                    self.write_indent();
+                    writeln!(self.out, "{decl} = {tmp_subj}.data.v{idx}.{b_name};").unwrap();
+                    self.define(b_name.clone(), fty.clone());
+                }
+            }
+            match &target {
+                SwitchTarget::Return => {
+                    let ret_ty = self.infer_expr(&arm.body);
+                    let val_c = self.emit_expr(&arm.body)?;
+                    if ret_ty == Type::String {
+                        let tmp = self.next_tmp("swret");
+                        let init = if is_borrowed_expr(&arm.body) {
+                            format!("nami_str_retain({val_c})")
+                        } else {
+                            val_c
+                        };
+                        self.write_indent();
+                        writeln!(self.out, "const nami_str_t {tmp} = {init};").unwrap();
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(self.out, "return {tmp};").unwrap();
+                    } else {
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(self.out, "return {val_c};").unwrap();
+                    }
+                }
+                SwitchTarget::AssignVar(var_name) => {
+                    let arm_ty = self.infer_expr(&arm.body);
+                    let raw_c = self.emit_expr(&arm.body)?;
+                    let val_c = if arm_ty == Type::String && is_borrowed_expr(&arm.body) {
+                        format!("nami_str_retain({raw_c})")
+                    } else {
+                        raw_c
+                    };
+                    self.write_indent();
+                    writeln!(self.out, "{var_name} = {val_c};").unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "break;").unwrap();
+                }
+                SwitchTarget::Discard => {
+                    if let ExprKind::Call { callee, args } = &arm.body.kind
+                        && let ExprKind::Ident(fn_name) = &callee.kind
+                        && fn_name == "println"
+                        && args.len() == 1
+                    {
+                        self.emit_println(&args[0])?;
+                    } else {
+                        let val_c = self.emit_expr(&arm.body)?;
+                        self.write_indent();
+                        writeln!(self.out, "{val_c};").unwrap();
+                    }
+                    self.write_indent();
+                    writeln!(self.out, "break;").unwrap();
+                }
+            }
+            self.pop_scope();
+            self.indent -= 1;
+            self.write_indent();
+            writeln!(self.out, "}}").unwrap();
+        }
+
+        self.indent -= 1;
+        self.write_indent();
+        writeln!(self.out, "}}").unwrap();
+        Ok(())
+    }
+}

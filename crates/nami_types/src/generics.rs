@@ -31,10 +31,7 @@ pub fn monomorphize(program: &Program) -> Result<Program, Vec<TypeError>> {
                 let mut fields = Vec::with_capacity(td.fields.len());
                 for f in &td.fields {
                     let ty = mono.rewrite_type(&f.ty, &HashMap::new());
-                    fields.push(StructField {
-                        ty,
-                        ..f.clone()
-                    });
+                    fields.push(StructField { ty, ..f.clone() });
                 }
                 concrete_items.push(Item::TypeDecl(TypeDecl {
                     fields,
@@ -47,10 +44,7 @@ pub fn monomorphize(program: &Program) -> Result<Program, Vec<TypeError>> {
                 for p in &fd.params {
                     let ty = mono.rewrite_type(&p.ty, &HashMap::new());
                     scope.insert(p.name.clone(), resolve_type(&ty));
-                    params.push(Param {
-                        ty,
-                        ..p.clone()
-                    });
+                    params.push(Param { ty, ..p.clone() });
                 }
                 let receiver = fd
                     .receiver
@@ -333,7 +327,9 @@ impl Monomorphizer {
             }
         }
         for m in &iface.methods {
-            let has_method = self.method_returns.contains_key(&(key.clone(), m.name.clone()));
+            let has_method = self
+                .method_returns
+                .contains_key(&(key.clone(), m.name.clone()));
             if !has_method {
                 self.error(
                     format!(
@@ -395,7 +391,11 @@ impl Monomorphizer {
                     span: *span,
                 }
             }
-            Stmt::Assign { target, value, span } => Stmt::Assign {
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => Stmt::Assign {
                 target: self.rewrite_expr(target, subst, scope),
                 value: self.rewrite_expr(value, subst, scope),
                 span: *span,
@@ -631,10 +631,7 @@ impl Monomorphizer {
                 .return_type
                 .as_ref()
                 .map(|r| self.rewrite_type(r, &inner_subst));
-            let ret_resolved = return_type
-                .as_ref()
-                .map(resolve_type)
-                .unwrap_or(Type::Void);
+            let ret_resolved = return_type.as_ref().map(resolve_type).unwrap_or(Type::Void);
             self.fn_returns.insert(mangled.clone(), ret_resolved);
             let body = self.rewrite_block(&fd.body, &inner_subst, &mut fn_scope);
             self.generated_fns.push(FunctionDecl {
@@ -670,7 +667,9 @@ impl Monomorphizer {
             ExprKind::Member { object, property } => {
                 let obj = self.infer_simple(object, scope);
                 match (obj, property.as_str()) {
-                    (Type::String, "length") | (Type::Array(_), "length") | (Type::Map(_, _), "length") => Type::Int,
+                    (Type::String, "length")
+                    | (Type::Array(_), "length")
+                    | (Type::Map(_, _), "length") => Type::Int,
                     (Type::Error, "message") => Type::String,
                     (Type::Named(sn), prop) => self
                         .concrete_structs

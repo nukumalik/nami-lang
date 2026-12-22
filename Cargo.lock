@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "nami_cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nami_codegen_c",
  "nami_lexer",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "nami_codegen_c"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nami_parser",
  "nami_types",
@@ -22,18 +22,18 @@ dependencies = [
 
 [[package]]
 name = "nami_lexer"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "nami_parser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nami_lexer",
 ]
 
 [[package]]
 name = "nami_types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nami_lexer",
  "nami_parser",

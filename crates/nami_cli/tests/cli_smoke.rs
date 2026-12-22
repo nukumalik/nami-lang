@@ -43,7 +43,10 @@ fn all_examples_pass_check_and_run() {
         );
     }
 
-    assert!(count >= 8, "expected at least 8 example programs, ran {count}");
+    assert!(
+        count >= 8,
+        "expected at least 8 example programs, ran {count}"
+    );
 }
 
 #[test]

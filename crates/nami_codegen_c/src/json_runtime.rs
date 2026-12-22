@@ -53,6 +53,7 @@ static inline void JsonValue_release(JsonValue* p) {
                     }
                     free(box->data.obj.keys);
                     free(box->data.obj.vals);
+                    free(box->data.obj.buckets);
                 }
                 break;
             default:
@@ -99,11 +100,42 @@ static inline nami_opt_string_t JsonValue_asString(JsonValue v) {
     return (nami_opt_string_t){ .has_value = false, .value = nami_str_lit("") };
 }
 
+static inline uint64_t nami_json_hash(const char* s) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        h ^= *p;
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
+}
+
+static inline void nami_json_obj_rehash(JsonValue obj, int64_t new_bcap) {
+    int64_t* nb = (int64_t*)malloc((size_t)new_bcap * sizeof(int64_t));
+    if (!nb) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    for (int64_t i = 0; i < new_bcap; i++) nb[i] = -1;
+    uint64_t mask = (uint64_t)(new_bcap - 1);
+    for (int64_t i = 0; i < obj->length; i++) {
+        size_t idx = (size_t)(nami_json_hash(obj->data.obj.keys[i].ptr) & mask);
+        while (nb[idx] != -1) idx = (idx + 1) & (size_t)mask;
+        nb[idx] = i;
+    }
+    free(obj->data.obj.buckets);
+    obj->data.obj.buckets = nb;
+    obj->data.obj.bucket_cap = new_bcap;
+}
+
 static inline nami_opt_JsonValue_t JsonValue_get(JsonValue v, nami_str_t key) {
-    if (v && v->tag == NAMI_JSON_OBJECT) {
-        for (int64_t i = 0; i < v->length; i++) {
-            if (strcmp(v->data.obj.keys[i].ptr, key.ptr) == 0) {
-                return (nami_opt_JsonValue_t){ .has_value = true, .value = v->data.obj.vals[i] };
+    if (v && v->tag == NAMI_JSON_OBJECT && v->length > 0) {
+        if (v->data.obj.bucket_cap > 0 && v->data.obj.buckets) {
+            uint64_t mask = (uint64_t)(v->data.obj.bucket_cap - 1);
+            size_t idx = (size_t)(nami_json_hash(key.ptr) & mask);
+            while (true) {
+                int64_t slot = v->data.obj.buckets[idx];
+                if (slot == -1) break;
+                if (strcmp(v->data.obj.keys[slot].ptr, key.ptr) == 0) {
+                    return (nami_opt_JsonValue_t){ .has_value = true, .value = v->data.obj.vals[slot] };
+                }
+                idx = (idx + 1) & (size_t)mask;
             }
         }
     }
@@ -129,12 +161,19 @@ static inline void nami_json_arr_push(JsonValue arr, JsonValue item) {
 }
 
 static inline void nami_json_obj_set(JsonValue obj, nami_str_t key, JsonValue val) {
-    for (int64_t i = 0; i < obj->length; i++) {
-        if (strcmp(obj->data.obj.keys[i].ptr, key.ptr) == 0) {
-            nami_str_release(key);
-            JsonValue_release(&obj->data.obj.vals[i]);
-            obj->data.obj.vals[i] = val;
-            return;
+    if (obj->data.obj.bucket_cap > 0 && obj->data.obj.buckets) {
+        uint64_t mask = (uint64_t)(obj->data.obj.bucket_cap - 1);
+        size_t idx = (size_t)(nami_json_hash(key.ptr) & mask);
+        while (true) {
+            int64_t slot = obj->data.obj.buckets[idx];
+            if (slot == -1) break;
+            if (strcmp(obj->data.obj.keys[slot].ptr, key.ptr) == 0) {
+                nami_str_release(key);
+                JsonValue_release(&obj->data.obj.vals[slot]);
+                obj->data.obj.vals[slot] = val;
+                return;
+            }
+            idx = (idx + 1) & (size_t)mask;
         }
     }
     if (obj->length >= obj->data.obj.cap) {
@@ -146,9 +185,19 @@ static inline void nami_json_obj_set(JsonValue obj, nami_str_t key, JsonValue va
         obj->data.obj.vals = nv;
         obj->data.obj.cap = ncap;
     }
-    obj->data.obj.keys[obj->length] = key;
-    obj->data.obj.vals[obj->length] = val;
+    int64_t new_slot = obj->length;
+    obj->data.obj.keys[new_slot] = key;
+    obj->data.obj.vals[new_slot] = val;
     obj->length++;
+    if (obj->data.obj.bucket_cap == 0 || obj->length * 10 >= obj->data.obj.bucket_cap * 7) {
+        int64_t nbcap = obj->data.obj.bucket_cap == 0 ? 16 : obj->data.obj.bucket_cap * 2;
+        nami_json_obj_rehash(obj, nbcap);
+    } else {
+        uint64_t mask = (uint64_t)(obj->data.obj.bucket_cap - 1);
+        size_t idx = (size_t)(nami_json_hash(key.ptr) & mask);
+        while (obj->data.obj.buckets[idx] != -1) idx = (idx + 1) & (size_t)mask;
+        obj->data.obj.buckets[idx] = new_slot;
+    }
 }
 
 typedef struct {

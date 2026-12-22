@@ -288,7 +288,8 @@ impl Parser {
         if self.eat(&TokenKind::Pipe) {
             if is_ref {
                 return Err(ParseError {
-                    message: "`ref type` is only supported for struct types, not unions".to_string(),
+                    message: "`ref type` is only supported for struct types, not unions"
+                        .to_string(),
                     span: decl_start.merge(kw.span),
                 });
             }
@@ -362,7 +363,8 @@ impl Parser {
         if let Some((tag_field, tag_value)) = union_tag {
             if is_ref {
                 return Err(ParseError {
-                    message: "`ref type` is only supported for struct types, not unions".to_string(),
+                    message: "`ref type` is only supported for struct types, not unions"
+                        .to_string(),
                     span: decl_start.merge(close.span),
                 });
             }
@@ -497,10 +499,7 @@ impl Parser {
 
         // Check for extension method syntax: `function Type.method(self, ...)`
         let (receiver, name) = match self.peek().kind.clone() {
-            TokenKind::Int
-            | TokenKind::Float
-            | TokenKind::Bool
-            | TokenKind::StringType => {
+            TokenKind::Int | TokenKind::Float | TokenKind::Bool | TokenKind::StringType => {
                 let recv_ty = self.parse_type()?;
                 self.expect(&TokenKind::Dot, "`.`")?;
                 let (mname, _) = self.expect_ident("method name")?;
@@ -887,7 +886,10 @@ impl Parser {
 
         // Check for `for (const x of arr)` / `for (let x of arr)`
         if (self.check(&TokenKind::Const) || self.check(&TokenKind::Let))
-            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Ident(_)))
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::Ident(_))
+            )
             && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::Ident(s)) if s == "of")
         {
             let mutable = self.check(&TokenKind::Let);
@@ -998,8 +1000,9 @@ impl Parser {
             self.expect(&TokenKind::RBrace, "`}`")?;
             let Some((tag_field, tag_value)) = tag else {
                 return Err(ParseError {
-                    message: "switch case pattern must include a literal tag field (e.g. `ok: true`)"
-                        .to_string(),
+                    message:
+                        "switch case pattern must include a literal tag field (e.g. `ok: true`)"
+                            .to_string(),
                     span: case_tok.span,
                 });
             };
@@ -1255,8 +1258,14 @@ impl Parser {
             TokenKind::LParen => {
                 // Support `(x) => expr` single-param arrow syntax
                 if let Some(TokenKind::Ident(name)) = self.tokens.get(self.pos).map(|t| &t.kind)
-                    && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::RParen))
-                    && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::Arrow))
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::RParen)
+                    )
+                    && matches!(
+                        self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                        Some(TokenKind::Arrow)
+                    )
                 {
                     let param = name.clone();
                     self.advance(); // ident
@@ -1439,7 +1448,10 @@ function calc(): int {
         let Item::Function(f) = &program.items[0] else {
             panic!("expected function item");
         };
-        let Stmt::Return { value: Some(expr), .. } = &f.body.stmts[0] else {
+        let Stmt::Return {
+            value: Some(expr), ..
+        } = &f.body.stmts[0]
+        else {
             panic!("expected return expression");
         };
         let ExprKind::Binary { op, left, right } = &expr.kind else {
@@ -1449,7 +1461,10 @@ function calc(): int {
         assert!(matches!(left.kind, ExprKind::Int(1)));
         assert!(matches!(
             &right.kind,
-            ExprKind::Binary { op: BinaryOp::Mul, .. }
+            ExprKind::Binary {
+                op: BinaryOp::Mul,
+                ..
+            }
         ));
     }
 
@@ -1471,7 +1486,10 @@ function greeting(name: string): string {
         let Item::Function(f) = &program.items[0] else {
             panic!("expected function item");
         };
-        let Stmt::Return { value: Some(expr), .. } = &f.body.stmts[0] else {
+        let Stmt::Return {
+            value: Some(expr), ..
+        } = &f.body.stmts[0]
+        else {
             panic!("expected return expression");
         };
         let ExprKind::Template(parts) = &expr.kind else {
@@ -1479,7 +1497,9 @@ function greeting(name: string): string {
         };
         assert_eq!(parts.len(), 3);
         assert!(matches!(&parts[0], TemplatePart::Literal(s) if s == "Hello, "));
-        assert!(matches!(&parts[1], TemplatePart::Expr(e) if matches!(&e.kind, ExprKind::Ident(n) if n == "name")));
+        assert!(
+            matches!(&parts[1], TemplatePart::Expr(e) if matches!(&e.kind, ExprKind::Ident(n) if n == "name"))
+        );
         assert!(matches!(&parts[2], TemplatePart::Literal(s) if s == "!"));
     }
 
@@ -1614,7 +1634,10 @@ function handle(res: ApiResult): string {
         let Item::Function(f) = &program.items[1] else {
             panic!("expected Function");
         };
-        let Stmt::Return { value: Some(expr), .. } = &f.body.stmts[0] else {
+        let Stmt::Return {
+            value: Some(expr), ..
+        } = &f.body.stmts[0]
+        else {
             panic!("expected return switch");
         };
         let ExprKind::Switch { arms, .. } = &expr.kind else {
@@ -1645,7 +1668,10 @@ function main(): void {
         assert!(matches!(
             &f.body.stmts[0],
             Stmt::VarDecl {
-                ty: Some(TypeExpr { kind: TypeKind::Array(_), .. }),
+                ty: Some(TypeExpr {
+                    kind: TypeKind::Array(_),
+                    ..
+                }),
                 ..
             }
         ));
@@ -1670,7 +1696,10 @@ function run(raw: string, user: User?): [int, Error?] {
         assert!(matches!(
             &f.body.stmts[0],
             Stmt::VarDecl {
-                value: Expr { kind: ExprKind::Try { .. }, .. },
+                value: Expr {
+                    kind: ExprKind::Try { .. },
+                    ..
+                },
                 ..
             }
         ));

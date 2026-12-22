@@ -1,0 +1,517 @@
+use super::*;
+
+impl CGenerator {
+    pub(super) fn emit_array_typedef(
+        &mut self,
+        arr_name: &str,
+        elem_ty: &Type,
+        emitted: &mut BTreeSet<String>,
+        opt_types: &mut BTreeSet<String>,
+    ) -> Result<(), CodegenError> {
+        if !emitted.insert(arr_name.to_string()) {
+            return Ok(());
+        }
+        let elem_c = c_type_name(elem_ty)?;
+        if let Type::Named(n) = elem_ty {
+            opt_types.insert(n.clone());
+        }
+        writeln!(
+            self.out,
+            "struct {arr_name}_s {{ {elem_c}* data; int64_t length; int64_t cap; bool heap; }};"
+        )
+        .unwrap();
+        Ok(())
+    }
+
+    pub(super) fn emit_map_typedef(
+        &mut self,
+        map_name: &str,
+        key_ty: &Type,
+        val_ty: &Type,
+        emitted: &mut BTreeSet<String>,
+        opt_types: &mut BTreeSet<String>,
+    ) -> Result<(), CodegenError> {
+        if !emitted.insert(map_name.to_string()) {
+            return Ok(());
+        }
+        let key_c = c_type_name(key_ty)?;
+        let val_c = c_type_name(val_ty)?;
+        if let Type::Named(n) = val_ty {
+            opt_types.insert(n.clone());
+        }
+        writeln!(
+            self.out,
+            "typedef struct {{ uint8_t state; {key_c} key; {val_c} value; }} {map_name}_entry_t;"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "struct {map_name}_s {{ {map_name}_entry_t* entries; int64_t length; int64_t cap; }};"
+        )
+        .unwrap();
+        Ok(())
+    }
+
+    pub(super) fn emit_array_runtime_helpers(
+        &mut self,
+        arr_name: &str,
+        elem_ty: &Type,
+    ) -> Result<(), CodegenError> {
+        let elem_c = c_type_name(elem_ty)?;
+        let opt_c = c_type_name(&Type::Nullable(Box::new(elem_ty.clone())))
+            .unwrap_or_else(|_| String::new());
+        let push_assign = format!(
+            "a->data[a->length++] = {};",
+            self.retain_expr_for_type(elem_ty, "val")?
+        );
+        let unshift_assign = format!(
+            "a->data[0] = {}; a->length++;",
+            self.retain_expr_for_type(elem_ty, "val")?
+        );
+        let release_all = match self.release_stmt_for_type(elem_ty, "a->data[i]")? {
+            Some(stmt) => format!("for (int64_t i = 0; i < a->length; i++) {{ {stmt} }} "),
+            None => String::new(),
+        };
+        let clone_elem = self.retain_expr_for_type(elem_ty, "a.data[i]")?;
+        writeln!(
+            self.out,
+            "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if (i < 0 || i >= a.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }} return a.data[i]; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} else {{ \n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} a->data = nd; a->cap = ncap; a->heap = true; }} {push_assign} }}"
+        )
+        .unwrap();
+        if !opt_c.is_empty() {
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_pop({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a->data[--a->length] }}; }}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_free({arr_name}* a) {{ if (a->heap && a->data) {{ {release_all}free(a->data); a->data = NULL; a->cap = 0; a->heap = false;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n    }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {arr_name} {arr_name}_clone({arr_name} a) {{ {arr_name} out = ({arr_name}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; if (a.length == 0) return out; {elem_c}* nd = ({elem_c}*)malloc((size_t)a.length * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    for (int64_t i = 0; i < a.length; i++) {{ nd[i] = {clone_elem}; }} out.data = nd; out.length = a.length; out.cap = a.length; out.heap = true; return out; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool {arr_name}_isEmpty({arr_name} a) {{ return a.length == 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_clear({arr_name}* a) {{ {release_all}a->length = 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_reverse({arr_name}* a) {{ for (int64_t l = 0, r = a->length - 1; l < r; l++, r--) {{ {elem_c} tmp = a->data[l]; a->data[l] = a->data[r]; a->data[r] = tmp; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} else {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} {unshift_assign} }}"
+        )
+        .unwrap();
+        if !opt_c.is_empty() {
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_first({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[0] }}; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_last({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[a.length - 1] }}; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_shift({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; {elem_c} first = a->data[0]; a->length--; if (a->length > 0) {{ memmove(a->data, a->data + 1, (size_t)a->length * sizeof({elem_c})); }} return ({opt_c}){{ .has_value = true, .value = first }}; }}"
+            )
+            .unwrap();
+        }
+        if matches!(elem_ty, Type::Int | Type::Float | Type::Bool | Type::String) {
+            let eq_expr = if *elem_ty == Type::String {
+                "strcmp(a.data[i].ptr, val.ptr) == 0"
+            } else {
+                "a.data[i] == val"
+            };
+            writeln!(
+                self.out,
+                "static inline bool {arr_name}_contains({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return true; }} return false; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline nami_opt_int_t {arr_name}_indexOf({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return (nami_opt_int_t){{ .has_value = true, .value = i }}; }} return (nami_opt_int_t){{ .has_value = false }}; }}"
+            )
+            .unwrap();
+        }
+        if *elem_ty == Type::String {
+            writeln!(
+                self.out,
+                "static nami_str_t {arr_name}_join({arr_name} a, nami_str_t sep) {{ if (a.length == 0) return nami_str_lit(\"\"); size_t slen = strlen(sep.ptr); size_t total = 1; for (int64_t i = 0; i < a.length; i++) {{ total += strlen(a.data[i].ptr); if (i > 0) total += slen; }} char* buf = NULL; nami_str_t res = nami_str_alloc(total, &buf); if (!buf) return res; char* p = buf; for (int64_t i = 0; i < a.length; i++) {{ if (i > 0 && slen > 0) {{ memcpy(p, sep.ptr, slen); p += slen; }} size_t elen = strlen(a.data[i].ptr); memcpy(p, a.data[i].ptr, elen); p += elen; }} *p = '\\0'; return res; }}"
+            )
+            .unwrap();
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_map_runtime_helpers(
+        &mut self,
+        map_name: &str,
+        key_ty: &Type,
+        val_ty: &Type,
+    ) -> Result<(), CodegenError> {
+        let key_c = c_type_name(key_ty)?;
+        let val_c = c_type_name(val_ty)?;
+        let arr_k = c_type_name(&Type::Array(Box::new(key_ty.clone())))?;
+        let arr_v = c_type_name(&Type::Array(Box::new(val_ty.clone())))?;
+        let opt_v = if matches!(val_ty, Type::Nullable(_)) {
+            c_type_name(val_ty)?
+        } else {
+            c_type_name(&Type::Nullable(Box::new(val_ty.clone())))?
+        };
+        let hash_expr = match key_ty {
+            Type::String => "nami_hash_str(key)",
+            Type::Int => "nami_hash_int(key)",
+            Type::Bool => "nami_hash_bool(key)",
+            other => {
+                return Err(CodegenError {
+                    message: format!("unsupported map key type `{other}` in C codegen"),
+                });
+            }
+        };
+        let key_eq = match key_ty {
+            Type::String => "strcmp(e->key.ptr, key.ptr) == 0",
+            _ => "e->key == key",
+        };
+        let retain_k = self.retain_expr_for_type(key_ty, "key")?;
+        let release_k = match self.release_stmt_for_type(key_ty, "e->key")? {
+            Some(stmt) => format!("{stmt} "),
+            None => String::new(),
+        };
+        let retain_val = self.retain_expr_for_type(val_ty, "val")?;
+        let release_v = match self.release_stmt_for_type(val_ty, "e->value")? {
+            Some(stmt) => format!("{stmt} "),
+            None => String::new(),
+        };
+        let opt_return_hit = if matches!(val_ty, Type::Nullable(_)) {
+            "return e->value;".to_string()
+        } else {
+            format!("return ({opt_v}){{ .has_value = true, .value = e->value }};")
+        };
+
+        writeln!(
+            self.out,
+            "static inline void {map_name}_grow({map_name}* m, int64_t new_cap) {{ {map_name}_entry_t* ne = ({map_name}_entry_t*)calloc((size_t)new_cap, sizeof({map_name}_entry_t)); if (!ne) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} for (int64_t i = 0; i < m->cap; i++) {{ if (m->entries[i].state == 1) {{ {key_c} key = m->entries[i].key; size_t idx = (size_t)({hash_expr} & (uint64_t)(new_cap - 1)); while (ne[idx].state == 1) {{ idx = (idx + 1) & (size_t)(new_cap - 1); }} ne[idx] = m->entries[i]; }} }} if (!m->entries) {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} free(m->entries); m->entries = ne; m->cap = new_cap; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {map_name}_set({map_name}* m, {key_c} key, {val_c} val) {{ if (m->cap == 0 || (m->length + 1) * 10 >= m->cap * 7) {{ int64_t ncap = m->cap == 0 ? 8 : m->cap * 2; {map_name}_grow(m, ncap); }} size_t mask = (size_t)(m->cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); size_t first_tomb = (size_t)-1; while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) {{ size_t dst = (first_tomb != (size_t)-1) ? first_tomb : idx; m->entries[dst].state = 1; m->entries[dst].key = {retain_k}; m->entries[dst].value = {retain_val}; m->length++; return; }} if (e->state == 1 && ({key_eq})) {{ {release_v}e->value = {retain_val}; return; }} if (e->state == 2 && first_tomb == (size_t)-1) {{ first_tomb = idx; }} idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {opt_v} {map_name}_get({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return ({opt_v}){{ .has_value = false }}; size_t mask = (size_t)(m.cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return ({opt_v}){{ .has_value = false }}; if (e->state == 1 && ({key_eq})) {{ {opt_return_hit} }} idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool {map_name}_has({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return false; size_t mask = (size_t)(m.cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return false; if (e->state == 1 && ({key_eq})) return true; idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool {map_name}_delete({map_name}* m, {key_c} key) {{ if (m->cap == 0 || m->length == 0) return false; size_t mask = (size_t)(m->cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) return false; if (e->state == 1 && ({key_eq})) {{ {release_k}{release_v}e->state = 2; m->length--; return true; }} idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {map_name}_clear({map_name}* m) {{ if (!m->entries) return; for (int64_t i = 0; i < m->cap; i++) {{ {map_name}_entry_t* e = &m->entries[i]; if (e->state == 1) {{ {release_k}{release_v}}} e->state = 0; }} m->length = 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {map_name}_free({map_name}* m) {{ if (m->entries) {{ for (int64_t i = 0; i < m->cap; i++) {{ {map_name}_entry_t* e = &m->entries[i]; if (e->state == 1) {{ {release_k}{release_v}}} }} free(m->entries); m->entries = NULL; m->length = 0; m->cap = 0;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n    }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {map_name} {map_name}_clone({map_name} m) {{ {map_name} out = ({map_name}){{ .entries = NULL, .length = 0, .cap = 0 }}; if (m.length == 0) return out; {map_name}_grow(&out, m.cap); for (int64_t i = 0; i < m.cap; i++) {{ if (m.entries[i].state == 1) {{ {map_name}_set(&out, m.entries[i].key, m.entries[i].value); }} }} return out; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {arr_k} {map_name}_keys({map_name} m) {{ {arr_k} out = ({arr_k}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; for (int64_t i = 0; i < m.cap; i++) {{ if (m.entries[i].state == 1) {{ {arr_k}_push(&out, m.entries[i].key); }} }} return out; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {arr_v} {map_name}_values({map_name} m) {{ {arr_v} out = ({arr_v}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; for (int64_t i = 0; i < m.cap; i++) {{ if (m.entries[i].state == 1) {{ {arr_v}_push(&out, m.entries[i].value); }} }} return out; }}"
+        )
+        .unwrap();
+        Ok(())
+    }
+
+    pub(super) fn emit_composite_arc_helpers(
+        &mut self,
+        tuple_defs: &[(String, Vec<Type>)],
+        struct_order: &[String],
+        union_order: &[String],
+        array_defs: &[(String, Type)],
+        map_defs: &[(String, Type, Type)],
+        opt_struct_types: &BTreeSet<String>,
+    ) -> Result<(), CodegenError> {
+        // Error
+        writeln!(
+            self.out,
+            "static inline nami_error_t nami_error_t_retain(nami_error_t e) {{ e.message = nami_str_retain(e.message); return e; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void nami_error_t_release(nami_error_t* e) {{ nami_str_release(e->message); }}"
+        )
+        .unwrap();
+        // Builtin heap optionals
+        writeln!(
+            self.out,
+            "static inline nami_opt_string_t nami_opt_string_t_retain(nami_opt_string_t o) {{ if (o.has_value) o.value = nami_str_retain(o.value); return o; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void nami_opt_string_t_release(nami_opt_string_t* o) {{ if (o->has_value) nami_str_release(o->value); }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline nami_opt_error_t nami_opt_error_t_retain(nami_opt_error_t o) {{ if (o.has_value) o.value = nami_error_t_retain(o.value); return o; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void nami_opt_error_t_release(nami_opt_error_t* o) {{ if (o->has_value) nami_error_t_release(&o->value); }}"
+        )
+        .unwrap();
+
+        // Tuples
+        for (name, elems) in tuple_defs {
+            if !elems.iter().any(|e| self.type_has_heap(e)) {
+                continue;
+            }
+            let mut retain_stmts = Vec::new();
+            let mut release_stmts = Vec::new();
+            for (i, ety) in elems.iter().enumerate() {
+                if self.type_has_heap(ety) {
+                    let r_expr = self.retain_expr_for_type(ety, &format!("v.v{i}"))?;
+                    retain_stmts.push(format!("v.v{i} = {r_expr};"));
+                    if let Some(rel) = self.release_stmt_for_type(ety, &format!("v->v{i}"))? {
+                        release_stmts.push(rel);
+                    }
+                }
+            }
+            writeln!(
+                self.out,
+                "static inline {name} {name}_retain({name} v) {{ {} return v; }}",
+                retain_stmts.join(" ")
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline void {name}_release({name}* v) {{ {} }}",
+                release_stmts.join(" ")
+            )
+            .unwrap();
+        }
+
+        // Structs & ref types
+        for s_name in struct_order {
+            let fields = self.structs.get(s_name).unwrap().clone();
+            if self.ref_types.contains(s_name) {
+                let mut release_stmts = Vec::new();
+                for (fname, fty) in &fields {
+                    if let Some(rel) = self.release_stmt_for_type(fty, &format!("box->{fname}"))? {
+                        release_stmts.push(rel);
+                    }
+                }
+                writeln!(
+                    self.out,
+                    "static inline {s_name} {s_name}_new({s_name}_box init) {{ {s_name} box = ({s_name})malloc(sizeof({s_name}_box)); if (!box) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} *box = init; box->strong_rc = 1; box->weak_rc = 1;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return box; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline {s_name} {s_name}_retain({s_name} v) {{ if (v) v->strong_rc++; return v; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline void {s_name}_release({s_name}* v) {{ if (*v && --((*v)->strong_rc) == 0) {{ {s_name} box = *v; *v = NULL; {} if (--(box->weak_rc) == 0) {{ free(box);\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n    }} }} }}",
+                    release_stmts.join(" ")
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline nami_weak_{s_name}_t nami_weak_{s_name}_t_from_strong({s_name} p) {{ if (p) p->weak_rc++; return (nami_weak_{s_name}_t){{ .ptr = p }}; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline nami_weak_{s_name}_t nami_weak_{s_name}_t_retain(nami_weak_{s_name}_t w) {{ if (w.ptr) w.ptr->weak_rc++; return w; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline void nami_weak_{s_name}_t_release(nami_weak_{s_name}_t* w) {{ if (w->ptr) {{ if (--(w->ptr->weak_rc) == 0) {{ free(w->ptr);\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n    }} w->ptr = NULL; }} }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline nami_opt_{s_name}_t nami_weak_{s_name}_t_load(nami_weak_{s_name}_t w) {{ if (w.ptr && w.ptr->strong_rc > 0) {{ w.ptr->strong_rc++; return (nami_opt_{s_name}_t){{ .has_value = true, .value = w.ptr }}; }} return (nami_opt_{s_name}_t){{ .has_value = false, .value = NULL }}; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline nami_opt_{s_name}_t nami_opt_{s_name}_t_retain(nami_opt_{s_name}_t o) {{ if (o.has_value) o.value = {s_name}_retain(o.value); return o; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline void nami_opt_{s_name}_t_release(nami_opt_{s_name}_t* o) {{ if (o->has_value) {s_name}_release(&o->value); }}"
+                )
+                .unwrap();
+                continue;
+            }
+            if !fields.iter().any(|(_, fty)| self.type_has_heap(fty)) {
+                continue;
+            }
+            let mut retain_stmts = Vec::new();
+            let mut release_stmts = Vec::new();
+            for (fname, fty) in &fields {
+                if self.type_has_heap(fty) {
+                    let r_expr = self.retain_expr_for_type(fty, &format!("v.{fname}"))?;
+                    retain_stmts.push(format!("v.{fname} = {r_expr};"));
+                    if let Some(rel) = self.release_stmt_for_type(fty, &format!("v->{fname}"))? {
+                        release_stmts.push(rel);
+                    }
+                }
+            }
+            writeln!(
+                self.out,
+                "static inline {s_name} {s_name}_retain({s_name} v) {{ {} return v; }}",
+                retain_stmts.join(" ")
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline void {s_name}_release({s_name}* v) {{ {} }}",
+                release_stmts.join(" ")
+            )
+            .unwrap();
+            if opt_struct_types.contains(s_name) {
+                writeln!(
+                    self.out,
+                    "static inline nami_opt_{s_name}_t nami_opt_{s_name}_t_retain(nami_opt_{s_name}_t o) {{ if (o.has_value) o.value = {s_name}_retain(o.value); return o; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline void nami_opt_{s_name}_t_release(nami_opt_{s_name}_t* o) {{ if (o->has_value) {s_name}_release(&o->value); }}"
+                )
+                .unwrap();
+            }
+        }
+
+        // Unions
+        for u_name in union_order {
+            let info = self.unions.get(u_name).unwrap().clone();
+            if !info
+                .variants
+                .iter()
+                .any(|v| v.fields.iter().any(|(_, fty)| self.type_has_heap(fty)))
+            {
+                continue;
+            }
+            let mut retain_cases = Vec::new();
+            let mut release_cases = Vec::new();
+            for (idx, v) in info.variants.iter().enumerate() {
+                let mut r_body = Vec::new();
+                let mut rel_body = Vec::new();
+                for (fname, fty) in &v.fields {
+                    if self.type_has_heap(fty) {
+                        let r_expr =
+                            self.retain_expr_for_type(fty, &format!("v.data.v{idx}.{fname}"))?;
+                        r_body.push(format!("v.data.v{idx}.{fname} = {r_expr};"));
+                        if let Some(rel) =
+                            self.release_stmt_for_type(fty, &format!("v->data.v{idx}.{fname}"))?
+                        {
+                            rel_body.push(rel);
+                        }
+                    }
+                }
+                if !r_body.is_empty() {
+                    retain_cases.push(format!("case {idx}: {} break;", r_body.join(" ")));
+                }
+                if !rel_body.is_empty() {
+                    release_cases.push(format!("case {idx}: {} break;", rel_body.join(" ")));
+                }
+            }
+            writeln!(
+                self.out,
+                "static inline {u_name} {u_name}_retain({u_name} v) {{ switch (v.tag) {{ {} default: break; }} return v; }}",
+                retain_cases.join(" ")
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline void {u_name}_release({u_name}* v) {{ switch (v->tag) {{ {} default: break; }} }}",
+                release_cases.join(" ")
+            )
+            .unwrap();
+        }
+
+        // Optional wrappers for arrays & maps
+        for (arr_name, elem_ty) in array_defs {
+            let arr_opt_key = format!("arr_{}", c_mangle_part(elem_ty)?);
+            if opt_struct_types.contains(&arr_opt_key) {
+                writeln!(
+                    self.out,
+                    "static inline nami_opt_{arr_opt_key}_t nami_opt_{arr_opt_key}_t_retain(nami_opt_{arr_opt_key}_t o) {{ if (o.has_value) o.value = {arr_name}_clone(o.value); return o; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline void nami_opt_{arr_opt_key}_t_release(nami_opt_{arr_opt_key}_t* o) {{ if (o->has_value) {arr_name}_free(&o->value); }}"
+                )
+                .unwrap();
+            }
+        }
+        for (map_name, key_ty, val_ty) in map_defs {
+            let map_opt_key = format!("map_{}_{}", c_mangle_part(key_ty)?, c_mangle_part(val_ty)?);
+            if opt_struct_types.contains(&map_opt_key) {
+                writeln!(
+                    self.out,
+                    "static inline nami_opt_{map_opt_key}_t nami_opt_{map_opt_key}_t_retain(nami_opt_{map_opt_key}_t o) {{ if (o.has_value) o.value = {map_name}_clone(o.value); return o; }}"
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "static inline void nami_opt_{map_opt_key}_t_release(nami_opt_{map_opt_key}_t* o) {{ if (o->has_value) {map_name}_free(&o->value); }}"
+                )
+                .unwrap();
+            }
+        }
+
+        Ok(())
+    }
+}

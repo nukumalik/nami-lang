@@ -1,0 +1,319 @@
+use super::*;
+
+pub(crate) fn register_composite_type(
+    ty: &Type,
+    arr_seen: &mut BTreeSet<String>,
+    arr_defs: &mut Vec<(String, Type)>,
+    map_seen: &mut BTreeSet<String>,
+    map_defs: &mut Vec<(String, Type, Type)>,
+    opt_structs: &mut BTreeSet<String>,
+) -> Result<(), CodegenError> {
+    match ty {
+        Type::Array(elem) => {
+            register_composite_type(elem, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            let name = c_type_name(ty)?;
+            if arr_seen.insert(name.clone()) {
+                arr_defs.push((name, (**elem).clone()));
+            }
+        }
+        Type::Map(k, v) => {
+            register_composite_type(k, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            register_composite_type(v, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            let k_arr_ty = Type::Array(k.clone());
+            let k_arr_name = c_type_name(&k_arr_ty)?;
+            if arr_seen.insert(k_arr_name.clone()) {
+                arr_defs.push((k_arr_name, (**k).clone()));
+            }
+            let v_arr_ty = Type::Array(v.clone());
+            let v_arr_name = c_type_name(&v_arr_ty)?;
+            if arr_seen.insert(v_arr_name.clone()) {
+                arr_defs.push((v_arr_name, (**v).clone()));
+            }
+            let name = c_type_name(ty)?;
+            if map_seen.insert(name.clone()) {
+                map_defs.push((name, (**k).clone(), (**v).clone()));
+            }
+        }
+        Type::Nullable(inner) => {
+            register_composite_type(inner, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            if let Type::Named(s_name) = inner.as_ref() {
+                opt_structs.insert(s_name.clone());
+            }
+        }
+        Type::Tuple(elems) => {
+            for e in elems {
+                register_composite_type(e, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_block_composite_types(
+    block: &Block,
+    arr_seen: &mut BTreeSet<String>,
+    arr_defs: &mut Vec<(String, Type)>,
+    map_seen: &mut BTreeSet<String>,
+    map_defs: &mut Vec<(String, Type, Type)>,
+    opt_structs: &mut BTreeSet<String>,
+) -> Result<(), CodegenError> {
+    for stmt in &block.stmts {
+        collect_stmt_composite_types(stmt, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_stmt_composite_types(
+    stmt: &Stmt,
+    arr_seen: &mut BTreeSet<String>,
+    arr_defs: &mut Vec<(String, Type)>,
+    map_seen: &mut BTreeSet<String>,
+    map_defs: &mut Vec<(String, Type, Type)>,
+    opt_structs: &mut BTreeSet<String>,
+) -> Result<(), CodegenError> {
+    match stmt {
+        Stmt::VarDecl {
+            ty: Some(annot), ..
+        } => {
+            let resolved = resolve_type(annot);
+            register_composite_type(
+                &resolved,
+                arr_seen,
+                arr_defs,
+                map_seen,
+                map_defs,
+                opt_structs,
+            )?;
+        }
+        Stmt::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_block_composite_types(
+                then_block,
+                arr_seen,
+                arr_defs,
+                map_seen,
+                map_defs,
+                opt_structs,
+            )?;
+            match else_branch {
+                Some(ElseBranch::Block(b)) => collect_block_composite_types(
+                    b,
+                    arr_seen,
+                    arr_defs,
+                    map_seen,
+                    map_defs,
+                    opt_structs,
+                )?,
+                Some(ElseBranch::If(s)) => collect_stmt_composite_types(
+                    s,
+                    arr_seen,
+                    arr_defs,
+                    map_seen,
+                    map_defs,
+                    opt_structs,
+                )?,
+                None => {}
+            }
+        }
+        Stmt::While { body, .. } | Stmt::ForOf { body, .. } => {
+            collect_block_composite_types(
+                body,
+                arr_seen,
+                arr_defs,
+                map_seen,
+                map_defs,
+                opt_structs,
+            )?;
+        }
+        Stmt::ForClassic { init, body, .. } => {
+            if let Some(i) = init {
+                collect_stmt_composite_types(
+                    i,
+                    arr_seen,
+                    arr_defs,
+                    map_seen,
+                    map_defs,
+                    opt_structs,
+                )?;
+            }
+            collect_block_composite_types(
+                body,
+                arr_seen,
+                arr_defs,
+                map_seen,
+                map_defs,
+                opt_structs,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
+    match ty {
+        Type::Int => Ok("int64_t".to_string()),
+        Type::Float => Ok("double".to_string()),
+        Type::Bool => Ok("bool".to_string()),
+        Type::String => Ok("nami_str_t".to_string()),
+        Type::Void => Ok("void".to_string()),
+        Type::Error => Ok("nami_error_t".to_string()),
+        Type::Named(name) => Ok(name.clone()),
+        Type::Array(inner) => Ok(format!("nami_arr_{}_t", c_mangle_part(inner)?)),
+        Type::Map(k, v) => Ok(format!(
+            "nami_map_{}_{}_t",
+            c_mangle_part(k)?,
+            c_mangle_part(v)?
+        )),
+        Type::Weak(inner) => match inner.as_ref() {
+            Type::Named(name) => Ok(format!("nami_weak_{name}_t")),
+            other => Err(CodegenError {
+                message: format!("C codegen does not support weak type `weak {other}?`"),
+            }),
+        },
+        Type::Nullable(inner) => match inner.as_ref() {
+            Type::Int => Ok("nami_opt_int_t".to_string()),
+            Type::Float => Ok("nami_opt_float_t".to_string()),
+            Type::Bool => Ok("nami_opt_bool_t".to_string()),
+            Type::String => Ok("nami_opt_string_t".to_string()),
+            Type::Error => Ok("nami_opt_error_t".to_string()),
+            Type::Named(name) => Ok(format!("nami_opt_{name}_t")),
+            Type::Array(_) | Type::Map(_, _) => Ok(format!("nami_opt_{}_t", c_mangle_part(inner)?)),
+            other => Err(CodegenError {
+                message: format!("C codegen does not support nullable type `{other}?` yet"),
+            }),
+        },
+        Type::Tuple(elems) => {
+            let mut parts = Vec::with_capacity(elems.len());
+            for e in elems {
+                parts.push(c_mangle_part(e)?);
+            }
+            Ok(format!("nami_tuple_{}_t", parts.join("_")))
+        }
+        other => Err(CodegenError {
+            message: format!("C codegen does not support type `{other}` yet"),
+        }),
+    }
+}
+
+pub(crate) fn c_zero_value(ty: &Type) -> Result<String, CodegenError> {
+    match ty {
+        Type::Int => Ok("INT64_C(0)".to_string()),
+        Type::Float => Ok("0.0".to_string()),
+        Type::Bool => Ok("false".to_string()),
+        Type::String => Ok("nami_str_lit(\"\")".to_string()),
+        Type::Weak(_) => Ok(format!("({}){{ .ptr = NULL }}", c_type_name(ty)?)),
+        Type::Nullable(_) => Ok(format!("({}){{ .has_value = false }}", c_type_name(ty)?)),
+        Type::Array(_) => Ok(format!(
+            "({}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}",
+            c_type_name(ty)?
+        )),
+        Type::Map(_, _) => Ok(format!(
+            "({}){{ .entries = NULL, .length = 0, .cap = 0 }}",
+            c_type_name(ty)?
+        )),
+        Type::Named(name) => Ok(format!("({name}){{ 0 }}")),
+        other => Err(CodegenError {
+            message: format!("cannot synthesize zero value for `{other}`"),
+        }),
+    }
+}
+
+pub(crate) fn c_mangle_part(ty: &Type) -> Result<String, CodegenError> {
+    match ty {
+        Type::Int => Ok("int".to_string()),
+        Type::Float => Ok("float".to_string()),
+        Type::Bool => Ok("bool".to_string()),
+        Type::String => Ok("string".to_string()),
+        Type::Error => Ok("error".to_string()),
+        Type::Named(name) => Ok(name.clone()),
+        Type::Weak(inner) => Ok(format!("weak_{}", c_mangle_part(inner)?)),
+        Type::Nullable(inner) => Ok(format!("opt_{}", c_mangle_part(inner)?)),
+        Type::Array(inner) => Ok(format!("arr_{}", c_mangle_part(inner)?)),
+        Type::Map(k, v) => Ok(format!("map_{}_{}", c_mangle_part(k)?, c_mangle_part(v)?)),
+        other => Err(CodegenError {
+            message: format!("unsupported tuple element type `{other}`"),
+        }),
+    }
+}
+
+pub(crate) fn c_fn_name(name: &str) -> String {
+    if matches!(
+        name,
+        "main"
+            | "args"
+            | "readFile"
+            | "writeFile"
+            | "env"
+            | "fileExists"
+            | "removeFile"
+            | "cwd"
+            | "parseJSON"
+            | "toJSON"
+            | "exit"
+            | "toInt"
+            | "toFloat"
+            | "toString"
+            | "toBool"
+            | "Error"
+            | "println"
+    ) {
+        name.to_string()
+    } else {
+        format!("nami_fn_{name}")
+    }
+}
+
+pub(crate) fn format_var_decl(
+    mutable: bool,
+    ty: &Type,
+    name: &str,
+) -> Result<String, CodegenError> {
+    let base = c_type_name(ty)?;
+    if mutable || matches!(ty, Type::Array(_) | Type::Map(_, _)) {
+        Ok(format!("{base} {name}"))
+    } else {
+        Ok(format!("const {base} {name}"))
+    }
+}
+
+pub(crate) fn is_borrowed_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(_)
+        | ExprKind::Member { .. }
+        | ExprKind::OptionalMember { .. }
+        | ExprKind::Index { .. } => true,
+        ExprKind::Call { callee, .. } => {
+            if let ExprKind::Member { property, .. } = &callee.kind {
+                matches!(
+                    property.as_str(),
+                    "get" | "at" | "asString" | "first" | "last"
+                )
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn escape_c_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}

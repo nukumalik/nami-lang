@@ -128,3 +128,20 @@ function main(): void {
 
 - Compiles to a stack **fat pointer** `{ const void* data; const Named_vtable_t* vtable; }` plus lazily emitted `static const` vtables and forwarding thunks per `(ConcreteType, Interface)` pair — zero heap allocation for passing values into functions.
 - Missing a required field or method produces a clear compile-time error naming the missing member.
+
+## Reference Types & Weak References (`ref type` / `weak T?`)
+
+Regular `type` structs are stack-allocated value types. When you need shared identity or cyclic graphs (trees, doubly-linked lists, parent/child nodes), declare a `ref type`:
+
+```typescript
+ref type Node = {
+  name: string,
+  child?: Node,       // strong optional reference
+  parent?: weak Node  // weak optional reference — breaks reference cycles
+}
+```
+
+- `ref type` allocates a single ARC control block (`strong_rc`, `weak_rc`, fields) in pure ISO C11.
+- `weak T?` is only allowed on `ref type` targets and automatically reads as `null` once all strong references leave scope.
+- Works seamlessly with `!= null` narrowing, optional chaining (`node.parent?.name`), and null coalescing (`node.parent?.name ?? "expired"`).
+- See [examples/ref_weak.nm](../examples/ref_weak.nm) for a runnable example.
