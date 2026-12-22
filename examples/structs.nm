@@ -1,0 +1,40 @@
+type User = {
+  id!: int
+  name: string
+  email?: string
+}
+
+function User.greeting(self): string {
+  return `Hello, ${self.name}`
+}
+
+function User.rename(self, next: string): void {
+  self.name = next
+}
+
+function int.double(self): int {
+  return self * 2
+}
+
+function makeUser(id: int, name: string): User {
+  return {
+    id: id,
+    name: name
+  }
+}
+
+function main(): void {
+  const alice: User = {
+    id: 1,
+    name: "Alice",
+    email: "alice@nami.dev"
+  }
+  println(`${alice.id}: ${alice.greeting()}`)
+
+  let bob: User = makeUser(2, "Bob")
+  bob.rename("Robert")
+  println(`${bob.id}: ${bob.greeting()}`)
+
+  const num = 21
+  println(`21 doubled = ${num.double()}`)
+}

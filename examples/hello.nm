@@ -1,0 +1,15 @@
+function add(a: int, b: int): int {
+  return a + b
+}
+
+function greeting(name: string): string {
+  return `Hello, ${name}!`
+}
+
+function main(): void {
+  const sum = add(10, 1)
+  println(sum)
+
+  const name = greeting("John Doe")
+  println(name)
+}

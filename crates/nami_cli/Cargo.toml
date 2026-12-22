@@ -1,0 +1,14 @@
+[package]
+name = "nami_cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nami"
+path = "src/main.rs"
+
+[dependencies]
+nami_lexer = { path = "../nami_lexer" }
+nami_parser = { path = "../nami_parser" }
+nami_types = { path = "../nami_types" }
+nami_codegen_c = { path = "../nami_codegen_c" }

@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nami_lexer",
+    "crates/nami_parser",
+    "crates/nami_types",
+    "crates/nami_codegen_c",
+    "crates/nami_cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"

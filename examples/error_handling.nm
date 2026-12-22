@@ -1,0 +1,24 @@
+function parseAge(input: string): [int, Error?] {
+  const n = toInt(input)
+  if (n == null) {
+    return [0, Error("angka tidak valid")]
+  }
+  return [n, null]
+}
+
+function showAge(raw: string): void {
+  const [age, err] = parseAge(raw)
+  if (err != null) {
+    println(`Gagal (${raw}): ${err.message}`)
+    return
+  }
+  println(`Umur valid: ${age}`)
+}
+
+function main(): void {
+  showAge("25")
+  showAge("abc")
+
+  const fallback = toInt("not-a-number") ?? 99
+  println(`Fallback: ${fallback}`)
+}
