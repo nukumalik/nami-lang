@@ -1,0 +1,53 @@
+function main(): void {
+  // string -> int
+  let scores: Map<string, int> = {}
+  scores.set("alice", 95)
+  scores.set("bob", 88)
+  scores.set("alice", 99) // overwrite existing key
+  const alice = scores.get("alice") ?? -1
+  const missing = scores.get("carol") ?? -1
+  println(`alice=${alice} missing=${missing} hasBob=${scores.has("bob")} len=${scores.length}`)
+  const ks = scores.keys()
+  const vs = scores.values()
+  println(`keys=${ks.length} values=${vs.length}`)
+  scores.delete("bob")
+  println(`after delete bob: hasBob=${scores.has("bob")} len=${scores.length}`)
+
+  // int -> string
+  let byId: Map<int, string> = {}
+  byId.set(10, "ten")
+  byId.set(20, "twenty")
+  const idVal = byId.get(10) ?? "none"
+  println(`byId[10]=${idVal}`)
+
+  // bool -> string
+  let labels: Map<bool, string> = {}
+  labels.set(true, "ON")
+  labels.set(false, "OFF")
+  const lbl = labels.get(true) ?? "?"
+  println(`labels[true]=${lbl}`)
+
+  // string -> string[]
+  let groups: Map<string, string[]> = {}
+  const devs: string[] = ["nami", "rust"]
+  groups.set("devs", devs)
+  const g = groups.get("devs")
+  if (g != null) {
+    println(`groups[devs].length=${g.length}`)
+  }
+
+  // Nested Map<string, Map<string, int>>
+  let nested: Map<string, Map<string, int>> = {}
+  let inner: Map<string, int> = {}
+  inner.set("hp", 100)
+  inner.set("mp", 50)
+  nested.set("hero", inner)
+  const hero = nested.get("hero")
+  if (hero != null) {
+    const hp = hero.get("hp") ?? 0
+    println(`hero.hp=${hp}`)
+  }
+
+  scores.clear()
+  println(`after clear: len=${scores.length}`)
+}

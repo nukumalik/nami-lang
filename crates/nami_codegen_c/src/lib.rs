@@ -57,6 +57,7 @@ struct CGenerator {
     scopes: Vec<HashMap<String, Type>>,
     arc_scopes: Vec<Vec<String>>,
     arr_arc_scopes: Vec<Vec<(String, String)>>,
+    map_arc_scopes: Vec<Vec<(String, String)>>,
     loop_arc_markers: Vec<usize>,
     loop_continue_labels: Vec<Option<String>>,
     narrowed_non_null: HashSet<String>,
@@ -84,6 +85,7 @@ impl CGenerator {
             scopes: Vec::new(),
             arc_scopes: Vec::new(),
             arr_arc_scopes: Vec::new(),
+            map_arc_scopes: Vec::new(),
             loop_arc_markers: Vec::new(),
             loop_continue_labels: Vec::new(),
             narrowed_non_null: HashSet::new(),
@@ -132,6 +134,8 @@ impl CGenerator {
         let mut tuple_defs: Vec<(String, Vec<Type>)> = Vec::new();
         let mut array_types: BTreeSet<String> = BTreeSet::new();
         let mut array_defs: Vec<(String, Type)> = Vec::new();
+        let mut map_types: BTreeSet<String> = BTreeSet::new();
+        let mut map_defs: Vec<(String, Type, Type)> = Vec::new();
         let mut struct_order: Vec<String> = Vec::new();
         let mut union_order: Vec<String> = Vec::new();
         let mut iface_order: Vec<String> = Vec::new();
@@ -194,12 +198,14 @@ impl CGenerator {
                         } else {
                             base
                         };
-                        if let Type::Array(ref elem) = final_ty {
-                            let name = c_type_name(&final_ty)?;
-                            if array_types.insert(name.clone()) {
-                                array_defs.push((name, (**elem).clone()));
-                            }
-                        }
+                        register_composite_type(
+                            &final_ty,
+                            &mut array_types,
+                            &mut array_defs,
+                            &mut map_types,
+                            &mut map_defs,
+                            &mut opt_struct_types,
+                        )?;
                         fields.push((f.name.clone(), final_ty));
                     }
                     struct_order.push(td.name.clone());
@@ -211,17 +217,14 @@ impl CGenerator {
                         .as_ref()
                         .map(resolve_type)
                         .unwrap_or(Type::Void);
-                    if let Type::Nullable(ref inner) = ret
-                        && let Type::Named(ref s_name) = **inner
-                    {
-                        opt_struct_types.insert(s_name.clone());
-                    }
-                    if let Type::Array(ref elem) = ret {
-                        let name = c_type_name(&ret)?;
-                        if array_types.insert(name.clone()) {
-                            array_defs.push((name, (**elem).clone()));
-                        }
-                    }
+                    register_composite_type(
+                        &ret,
+                        &mut array_types,
+                        &mut array_defs,
+                        &mut map_types,
+                        &mut map_defs,
+                        &mut opt_struct_types,
+                    )?;
                     if let Type::Tuple(ref elems) = ret {
                         let name = c_type_name(&ret)?;
                         if tuple_types.insert(name.clone()) {
@@ -230,17 +233,14 @@ impl CGenerator {
                     }
                     for p in &func.params {
                         let p_ty = resolve_type(&p.ty);
-                        if let Type::Nullable(ref inner) = p_ty
-                            && let Type::Named(ref s_name) = **inner
-                        {
-                            opt_struct_types.insert(s_name.clone());
-                        }
-                        if let Type::Array(ref elem) = p_ty {
-                            let name = c_type_name(&p_ty)?;
-                            if array_types.insert(name.clone()) {
-                                array_defs.push((name, (**elem).clone()));
-                            }
-                        }
+                        register_composite_type(
+                            &p_ty,
+                            &mut array_types,
+                            &mut array_defs,
+                            &mut map_types,
+                            &mut map_defs,
+                            &mut opt_struct_types,
+                        )?;
                         if let Type::Tuple(ref elems) = p_ty {
                             let name = c_type_name(&p_ty)?;
                             if tuple_types.insert(name.clone()) {
@@ -248,7 +248,14 @@ impl CGenerator {
                             }
                         }
                     }
-                    collect_block_array_types(&func.body, &mut array_types, &mut array_defs, &mut opt_struct_types)?;
+                    collect_block_composite_types(
+                        &func.body,
+                        &mut array_types,
+                        &mut array_defs,
+                        &mut map_types,
+                        &mut map_defs,
+                        &mut opt_struct_types,
+                    )?;
                     if let Some(ref recv_expr) = func.receiver {
                         let recv_key = type_key(&resolve_type(recv_expr));
                         self.method_returns.insert((recv_key, func.name.clone()), ret);
@@ -495,8 +502,81 @@ impl CGenerator {
             )
             .unwrap();
         }
+        // Phase 1a: forward-declare all array and map struct typedefs so pointers always resolve
+        let mut emitted_typedefs: BTreeSet<String> = BTreeSet::new();
+        for (arr_name, _) in &array_defs {
+            writeln!(self.out, "typedef struct {arr_name}_s {arr_name};").unwrap();
+        }
+        for (map_name, _, _) in &map_defs {
+            writeln!(self.out, "typedef struct {map_name}_s {map_name};").unwrap();
+        }
+        // Phase 1b: emit array and map struct bodies
         for (arr_name, elem_ty) in &array_defs {
-            self.emit_array_runtime_type(arr_name, elem_ty, &mut opt_struct_types)?;
+            self.emit_array_typedef(arr_name, elem_ty, &mut emitted_typedefs, &mut opt_struct_types)?;
+        }
+        for (map_name, key_ty, val_ty) in &map_defs {
+            self.emit_map_typedef(
+                map_name,
+                key_ty,
+                val_ty,
+                &mut emitted_typedefs,
+                &mut opt_struct_types,
+            )?;
+        }
+        // Phase 1c: emit opt wrappers for arrays, maps, and any nested value types
+        for (arr_name, elem_ty) in &array_defs {
+            let arr_opt_key = format!("arr_{}", c_mangle_part(elem_ty)?);
+            if opt_struct_types.insert(arr_opt_key.clone()) {
+                writeln!(
+                    self.out,
+                    "typedef struct {{ bool has_value; {arr_name} value; }} nami_opt_{arr_opt_key}_t;"
+                )
+                .unwrap();
+            }
+        }
+        for (map_name, key_ty, val_ty) in &map_defs {
+            let map_opt_key = format!("map_{}_{}", c_mangle_part(key_ty)?, c_mangle_part(val_ty)?);
+            if opt_struct_types.insert(map_opt_key.clone()) {
+                writeln!(
+                    self.out,
+                    "typedef struct {{ bool has_value; {map_name} value; }} nami_opt_{map_opt_key}_t;"
+                )
+                .unwrap();
+            }
+        }
+        // Forward-declare clone & free so mutually nested array/map helpers can call each other
+        for (arr_name, _) in &array_defs {
+            writeln!(self.out, "static inline void {arr_name}_free({arr_name}* a);").unwrap();
+            writeln!(self.out, "static inline {arr_name} {arr_name}_clone({arr_name} a);").unwrap();
+        }
+        for (map_name, _, _) in &map_defs {
+            writeln!(self.out, "static inline void {map_name}_free({map_name}* m);").unwrap();
+            writeln!(self.out, "static inline {map_name} {map_name}_clone({map_name} m);").unwrap();
+        }
+        if !map_defs.is_empty() {
+            writeln!(
+                self.out,
+                "static inline uint64_t nami_hash_str(nami_str_t s) {{ uint64_t h = UINT64_C(14695981039346656037); for (const unsigned char* p = (const unsigned char*)s.ptr; *p; p++) {{ h ^= *p; h *= UINT64_C(1099511628211); }} return h; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline uint64_t nami_hash_int(int64_t x) {{ uint64_t z = (uint64_t)x + UINT64_C(0x9e3779b97f4a7c15); z = (z ^ (z >> 30)) * UINT64_C(0xbf58476d1ce4e5b9); z = (z ^ (z >> 27)) * UINT64_C(0x94d049bb133111eb); return z ^ (z >> 31); }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline uint64_t nami_hash_bool(bool b) {{ return b ? UINT64_C(1) : UINT64_C(0); }}"
+            )
+            .unwrap();
+        }
+        // Phase 2: emit array runtime helpers (skipping typedef since already emitted)
+        for (arr_name, elem_ty) in &array_defs {
+            self.emit_array_runtime_helpers(arr_name, elem_ty)?;
+        }
+        // Phase 3: emit map runtime helpers
+        for (map_name, key_ty, val_ty) in &map_defs {
+            self.emit_map_runtime_helpers(map_name, key_ty, val_ty)?;
         }
         writeln!(self.out).unwrap();
 
@@ -720,7 +800,17 @@ impl CGenerator {
             }
         }
         for (arr_name, elem_ty) in &array_defs_extra {
-            self.emit_array_runtime_type(arr_name, elem_ty, &mut BTreeSet::new())?;
+            writeln!(self.out, "typedef struct {arr_name}_s {arr_name};").unwrap();
+            self.emit_array_typedef(arr_name, elem_ty, &mut emitted_typedefs, &mut opt_struct_types)?;
+            let arr_opt_key = format!("arr_{}", c_mangle_part(elem_ty)?);
+            if opt_struct_types.insert(arr_opt_key.clone()) {
+                writeln!(
+                    self.out,
+                    "typedef struct {{ bool has_value; {arr_name} value; }} nami_opt_{arr_opt_key}_t;"
+                )
+                .unwrap();
+            }
+            self.emit_array_runtime_helpers(arr_name, elem_ty)?;
         }
         if !self.vtable_buf.is_empty() {
             self.out.push_str(&self.vtable_buf);
@@ -731,50 +821,97 @@ impl CGenerator {
         Ok(())
     }
 
-    fn emit_array_runtime_type(
+    fn emit_array_typedef(
         &mut self,
         arr_name: &str,
         elem_ty: &Type,
-        opt_struct_types: &mut BTreeSet<String>,
+        emitted: &mut BTreeSet<String>,
+        opt_types: &mut BTreeSet<String>,
     ) -> Result<(), CodegenError> {
+        if !emitted.insert(arr_name.to_string()) {
+            return Ok(());
+        }
         let elem_c = c_type_name(elem_ty)?;
         if let Type::Named(n) = elem_ty
-            && !opt_struct_types.contains(n)
+            && opt_types.insert(n.clone())
         {
             writeln!(
                 self.out,
                 "typedef struct {{ bool has_value; {n} value; }} nami_opt_{n}_t;"
             )
             .unwrap();
-            opt_struct_types.insert(n.clone());
         }
-        let opt_c = c_type_name(&Type::Nullable(Box::new(elem_ty.clone())))
-            .unwrap_or_else(|_| String::new());
         writeln!(
             self.out,
-            "typedef struct {{ {elem_c}* data; int64_t length; int64_t cap; bool heap; }} {arr_name};"
+            "struct {arr_name}_s {{ {elem_c}* data; int64_t length; int64_t cap; bool heap; }};"
         )
         .unwrap();
+        Ok(())
+    }
+
+    fn emit_map_typedef(
+        &mut self,
+        map_name: &str,
+        key_ty: &Type,
+        val_ty: &Type,
+        emitted: &mut BTreeSet<String>,
+        opt_types: &mut BTreeSet<String>,
+    ) -> Result<(), CodegenError> {
+        if !emitted.insert(map_name.to_string()) {
+            return Ok(());
+        }
+        let key_c = c_type_name(key_ty)?;
+        let val_c = c_type_name(val_ty)?;
+        if let Type::Named(n) = val_ty
+            && opt_types.insert(n.clone())
+        {
+            writeln!(
+                self.out,
+                "typedef struct {{ bool has_value; {n} value; }} nami_opt_{n}_t;"
+            )
+            .unwrap();
+        }
+        writeln!(
+            self.out,
+            "typedef struct {{ uint8_t state; {key_c} key; {val_c} value; }} {map_name}_entry_t;"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "struct {map_name}_s {{ {map_name}_entry_t* entries; int64_t length; int64_t cap; }};"
+        )
+        .unwrap();
+        Ok(())
+    }
+
+    fn emit_array_runtime_helpers(
+        &mut self,
+        arr_name: &str,
+        elem_ty: &Type,
+    ) -> Result<(), CodegenError> {
+        let elem_c = c_type_name(elem_ty)?;
+        let opt_c = c_type_name(&Type::Nullable(Box::new(elem_ty.clone())))
+            .unwrap_or_else(|_| String::new());
+        let retain_expr = |expr: &str| -> Result<String, CodegenError> {
+            match elem_ty {
+                Type::String => Ok(format!("nami_str_retain({expr})")),
+                Type::Array(_) | Type::Map(_, _) => Ok(format!("{}_clone({expr})", c_type_name(elem_ty)?)),
+                _ => Ok(expr.to_string()),
+            }
+        };
         writeln!(
             self.out,
             "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if (i < 0 || i >= a.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }} return a.data[i]; }}"
         )
         .unwrap();
-        let push_assign = if *elem_ty == Type::String {
-            "a->data[a->length++] = nami_str_retain(val);"
-        } else {
-            "a->data[a->length++] = val;"
+        let push_assign = format!("a->data[a->length++] = {};", retain_expr("val")?);
+        let unshift_assign = format!("a->data[0] = {}; a->length++;", retain_expr("val")?);
+        let release_all = match elem_ty {
+            Type::String => "for (int64_t i = 0; i < a->length; i++) { nami_str_release(a->data[i]); } ".to_string(),
+            Type::Array(_) | Type::Map(_, _) => format!("for (int64_t i = 0; i < a->length; i++) {{ {elem_c}_free(&a->data[i]); }} "),
+            _ => String::new(),
         };
-        let unshift_assign = if *elem_ty == Type::String {
-            "a->data[0] = nami_str_retain(val); a->length++;"
-        } else {
-            "a->data[0] = val; a->length++;"
-        };
-        let release_all = if *elem_ty == Type::String {
-            "for (int64_t i = 0; i < a->length; i++) { nami_str_release(a->data[i]); } "
-        } else {
-            ""
-        };
+        let clone_elem = retain_expr("a.data[i]")?;
         writeln!(
             self.out,
             "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} {push_assign} }}"
@@ -790,6 +927,11 @@ impl CGenerator {
         writeln!(
             self.out,
             "static inline void {arr_name}_free({arr_name}* a) {{ if (a->heap && a->data) {{ {release_all}free(a->data); a->data = NULL; a->cap = 0; a->heap = false; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {arr_name} {arr_name}_clone({arr_name} a) {{ {arr_name} out = ({arr_name}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; if (a.length == 0) return out; {elem_c}* nd = ({elem_c}*)malloc((size_t)a.length * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} for (int64_t i = 0; i < a.length; i++) {{ nd[i] = {clone_elem}; }} out.data = nd; out.length = a.length; out.cap = a.length; out.heap = true; return out; }}"
         )
         .unwrap();
         writeln!(
@@ -853,6 +995,117 @@ impl CGenerator {
             )
             .unwrap();
         }
+        Ok(())
+    }
+
+    fn emit_map_runtime_helpers(
+        &mut self,
+        map_name: &str,
+        key_ty: &Type,
+        val_ty: &Type,
+    ) -> Result<(), CodegenError> {
+        let key_c = c_type_name(key_ty)?;
+        let val_c = c_type_name(val_ty)?;
+        let arr_k = c_type_name(&Type::Array(Box::new(key_ty.clone())))?;
+        let arr_v = c_type_name(&Type::Array(Box::new(val_ty.clone())))?;
+        let opt_v = if matches!(val_ty, Type::Nullable(_)) {
+            c_type_name(val_ty)?
+        } else {
+            c_type_name(&Type::Nullable(Box::new(val_ty.clone())))?
+        };
+        let hash_expr = match key_ty {
+            Type::String => "nami_hash_str(key)",
+            Type::Int => "nami_hash_int(key)",
+            Type::Bool => "nami_hash_bool(key)",
+            other => {
+                return Err(CodegenError {
+                    message: format!("unsupported map key type `{other}` in C codegen"),
+                });
+            }
+        };
+        let key_eq = match key_ty {
+            Type::String => "strcmp(e->key.ptr, key.ptr) == 0",
+            _ => "e->key == key",
+        };
+        let retain_k = if *key_ty == Type::String {
+            "nami_str_retain(key)"
+        } else {
+            "key"
+        };
+        let release_k = if *key_ty == Type::String {
+            "nami_str_release(e->key); "
+        } else {
+            ""
+        };
+        let retain_v = |expr: &str| -> String {
+            match val_ty {
+                Type::String => format!("nami_str_retain({expr})"),
+                Type::Array(_) | Type::Map(_, _) => format!("{val_c}_clone({expr})"),
+                _ => expr.to_string(),
+            }
+        };
+        let release_v = match val_ty {
+            Type::String => "nami_str_release(e->value); ".to_string(),
+            Type::Array(_) | Type::Map(_, _) => format!("{val_c}_free(&e->value); "),
+            _ => String::new(),
+        };
+        let opt_return_hit = if matches!(val_ty, Type::Nullable(_)) {
+            "return e->value;".to_string()
+        } else {
+            format!("return ({opt_v}){{ .has_value = true, .value = e->value }};")
+        };
+        let retain_val = retain_v("val");
+
+        writeln!(
+            self.out,
+            "static inline void {map_name}_grow({map_name}* m, int64_t new_cap) {{ {map_name}_entry_t* ne = ({map_name}_entry_t*)calloc((size_t)new_cap, sizeof({map_name}_entry_t)); if (!ne) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} for (int64_t i = 0; i < m->cap; i++) {{ if (m->entries[i].state == 1) {{ {key_c} key = m->entries[i].key; size_t idx = (size_t)({hash_expr} & (uint64_t)(new_cap - 1)); while (ne[idx].state == 1) {{ idx = (idx + 1) & (size_t)(new_cap - 1); }} ne[idx] = m->entries[i]; }} }} free(m->entries); m->entries = ne; m->cap = new_cap; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {map_name}_set({map_name}* m, {key_c} key, {val_c} val) {{ if (m->cap == 0 || (m->length + 1) * 10 >= m->cap * 7) {{ int64_t ncap = m->cap == 0 ? 8 : m->cap * 2; {map_name}_grow(m, ncap); }} size_t mask = (size_t)(m->cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); size_t first_tomb = (size_t)-1; while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) {{ size_t dst = (first_tomb != (size_t)-1) ? first_tomb : idx; m->entries[dst].state = 1; m->entries[dst].key = {retain_k}; m->entries[dst].value = {retain_val}; m->length++; return; }} if (e->state == 1 && ({key_eq})) {{ {release_v}e->value = {retain_val}; return; }} if (e->state == 2 && first_tomb == (size_t)-1) {{ first_tomb = idx; }} idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {opt_v} {map_name}_get({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return ({opt_v}){{ .has_value = false }}; size_t mask = (size_t)(m.cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return ({opt_v}){{ .has_value = false }}; if (e->state == 1 && ({key_eq})) {{ {opt_return_hit} }} idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool {map_name}_has({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return false; size_t mask = (size_t)(m.cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return false; if (e->state == 1 && ({key_eq})) return true; idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool {map_name}_delete({map_name}* m, {key_c} key) {{ if (m->cap == 0 || m->length == 0) return false; size_t mask = (size_t)(m->cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) return false; if (e->state == 1 && ({key_eq})) {{ {release_k}{release_v}e->state = 2; m->length--; return true; }} idx = (idx + 1) & mask; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {map_name}_clear({map_name}* m) {{ if (!m->entries) return; for (int64_t i = 0; i < m->cap; i++) {{ {map_name}_entry_t* e = &m->entries[i]; if (e->state == 1) {{ {release_k}{release_v}}} e->state = 0; }} m->length = 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {map_name}_free({map_name}* m) {{ if (m->entries) {{ for (int64_t i = 0; i < m->cap; i++) {{ {map_name}_entry_t* e = &m->entries[i]; if (e->state == 1) {{ {release_k}{release_v}}} }} free(m->entries); m->entries = NULL; m->length = 0; m->cap = 0; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {map_name} {map_name}_clone({map_name} m) {{ {map_name} out = ({map_name}){{ .entries = NULL, .length = 0, .cap = 0 }}; if (m.length == 0) return out; {map_name}_grow(&out, m.cap); for (int64_t i = 0; i < m.cap; i++) {{ if (m.entries[i].state == 1) {{ {map_name}_set(&out, m.entries[i].key, m.entries[i].value); }} }} return out; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {arr_k} {map_name}_keys({map_name} m) {{ {arr_k} out = ({arr_k}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; for (int64_t i = 0; i < m.cap; i++) {{ if (m.entries[i].state == 1) {{ {arr_k}_push(&out, m.entries[i].key); }} }} return out; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {arr_v} {map_name}_values({map_name} m) {{ {arr_v} out = ({arr_v}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; for (int64_t i = 0; i < m.cap; i++) {{ if (m.entries[i].state == 1) {{ {arr_v}_push(&out, m.entries[i].value); }} }} return out; }}"
+        )
+        .unwrap();
         Ok(())
     }
 
@@ -1189,6 +1442,10 @@ impl CGenerator {
                                 let arr_c = c_type_name(&unwrapped_ty)?;
                                 self.track_arr_arc_var(name.clone(), arr_c);
                             }
+                            if matches!(unwrapped_ty, Type::Map(_, _)) {
+                                let map_c = c_type_name(&unwrapped_ty)?;
+                                self.track_map_arc_var(name.clone(), map_c);
+                            }
                             self.define(name.clone(), unwrapped_ty);
                             return Ok(false);
                         }
@@ -1205,6 +1462,10 @@ impl CGenerator {
                             if matches!(final_ty, Type::Array(_)) {
                                 let arr_c = c_type_name(&final_ty)?;
                                 self.track_arr_arc_var(name.clone(), arr_c);
+                            }
+                            if matches!(final_ty, Type::Map(_, _)) {
+                                let map_c = c_type_name(&final_ty)?;
+                                self.track_map_arc_var(name.clone(), map_c);
                             }
                             self.define(name.clone(), final_ty);
                             return Ok(false);
@@ -1226,6 +1487,10 @@ impl CGenerator {
                         if matches!(final_ty, Type::Array(_)) {
                             let arr_c = c_type_name(&final_ty)?;
                             self.track_arr_arc_var(name.clone(), arr_c);
+                        }
+                        if matches!(final_ty, Type::Map(_, _)) {
+                            let map_c = c_type_name(&final_ty)?;
+                            self.track_map_arc_var(name.clone(), map_c);
                         }
                         self.define(name.clone(), final_ty);
                     }
@@ -1346,10 +1611,10 @@ impl CGenerator {
                             self.write_indent();
                             writeln!(self.out, "return {tmp};").unwrap();
                         }
-                    } else if matches!(expected, Type::Array(_))
+                    } else if matches!(expected, Type::Array(_) | Type::Map(_, _))
                         && let ExprKind::Ident(var_name) = &expr.kind
                     {
-                        // Move heap array ownership to caller without freeing it first
+                        // Move heap array/map ownership to caller without freeing it first
                         self.emit_all_releases(Some(var_name));
                         self.write_indent();
                         writeln!(self.out, "return {val_c};").unwrap();
@@ -1704,6 +1969,16 @@ impl CGenerator {
                         let inner_c = self.emit_expr_as(expr, Some(inner))?;
                         return Ok(format!(
                             "({opt_ty}){{ .has_value = true, .value = {inner_c} }}"
+                        ));
+                    }
+                }
+                Type::Map(_, _) => {
+                    if let ExprKind::ObjectLit(entries) = &expr.kind
+                        && entries.is_empty()
+                    {
+                        let map_c = c_type_name(exp)?;
+                        return Ok(format!(
+                            "({map_c}){{ .entries = NULL, .length = INT64_C(0), .cap = INT64_C(0) }}"
                         ));
                     }
                 }
@@ -2086,6 +2361,41 @@ impl CGenerator {
                             _ => unreachable!(),
                         };
                     }
+                    if matches!(obj_ty, Type::Map(_, _))
+                        && matches!(
+                            property.as_str(),
+                            "set" | "get" | "has" | "delete" | "keys" | "values" | "clear"
+                        )
+                    {
+                        let Type::Map(ref key_ty, ref val_ty) = obj_ty else {
+                            unreachable!();
+                        };
+                        let map_c = c_type_name(&obj_ty)?;
+                        let obj_c = self.emit_expr(object)?;
+                        return match property.as_str() {
+                            "set" => {
+                                let k = self.emit_expr_as(&args[0], Some(key_ty))?;
+                                let v = self.emit_expr_as(&args[1], Some(val_ty))?;
+                                Ok(format!("{map_c}_set(&{obj_c}, {k}, {v})"))
+                            }
+                            "get" => {
+                                let k = self.emit_expr_as(&args[0], Some(key_ty))?;
+                                Ok(format!("{map_c}_get({obj_c}, {k})"))
+                            }
+                            "has" => {
+                                let k = self.emit_expr_as(&args[0], Some(key_ty))?;
+                                Ok(format!("{map_c}_has({obj_c}, {k})"))
+                            }
+                            "delete" => {
+                                let k = self.emit_expr_as(&args[0], Some(key_ty))?;
+                                Ok(format!("{map_c}_delete(&{obj_c}, {k})"))
+                            }
+                            "keys" => Ok(format!("{map_c}_keys({obj_c})")),
+                            "values" => Ok(format!("{map_c}_values({obj_c})")),
+                            "clear" => Ok(format!("{map_c}_clear(&{obj_c})")),
+                            _ => unreachable!(),
+                        };
+                    }
                     if matches!(obj_ty, Type::Array(_))
                         && matches!(
                             property.as_str(),
@@ -2266,6 +2576,7 @@ impl CGenerator {
                     (Type::Error, "message") => (Type::String, false),
                     (Type::String, "length") => (Type::Int, false),
                     (Type::Array(_), "length") => (Type::Int, false),
+                    (Type::Map(_, _), "length") => (Type::Int, false),
                     (Type::Named(struct_name), prop) => {
                         let ft = self
                             .structs
@@ -2374,6 +2685,22 @@ impl CGenerator {
                             _ => {}
                         }
                     }
+                    if let Type::Map(ref key_ty, ref val_ty) = obj_ty {
+                        match property.as_str() {
+                            "set" | "clear" => return Type::Void,
+                            "has" | "delete" => return Type::Bool,
+                            "get" => {
+                                return if matches!(val_ty.as_ref(), Type::Nullable(_)) {
+                                    (**val_ty).clone()
+                                } else {
+                                    Type::Nullable(val_ty.clone())
+                                };
+                            }
+                            "keys" => return Type::Array(key_ty.clone()),
+                            "values" => return Type::Array(val_ty.clone()),
+                            _ => {}
+                        }
+                    }
                     if let Type::Array(ref elem_ty) = obj_ty {
                         match property.as_str() {
                             "push" | "unshift" | "clear" | "reverse" => return Type::Void,
@@ -2439,6 +2766,7 @@ impl CGenerator {
                     (Type::Error, "message") => Type::String,
                     (Type::String, "length") => Type::Int,
                     (Type::Array(_), "length") => Type::Int,
+                    (Type::Map(_, _), "length") => Type::Int,
                     (Type::Named(type_name), prop) => {
                         if let Some(iface) = self.interfaces.get(&type_name) {
                             iface
@@ -2466,6 +2794,7 @@ impl CGenerator {
                     (Type::Error, "message") => Type::String,
                     (Type::String, "length") => Type::Int,
                     (Type::Array(_), "length") => Type::Int,
+                    (Type::Map(_, _), "length") => Type::Int,
                     (Type::Named(struct_name), prop) => self
                         .structs
                         .get(struct_name)
@@ -2663,12 +2992,14 @@ impl CGenerator {
         self.scopes.push(HashMap::new());
         self.arc_scopes.push(Vec::new());
         self.arr_arc_scopes.push(Vec::new());
+        self.map_arc_scopes.push(Vec::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
         self.arc_scopes.pop();
         self.arr_arc_scopes.pop();
+        self.map_arc_scopes.pop();
     }
 
     fn track_arc_var(&mut self, name: String) {
@@ -2680,6 +3011,12 @@ impl CGenerator {
     fn track_arr_arc_var(&mut self, name: String, arr_c_ty: String) {
         if let Some(scope) = self.arr_arc_scopes.last_mut() {
             scope.push((name, arr_c_ty));
+        }
+    }
+
+    fn track_map_arc_var(&mut self, name: String, map_c_ty: String) {
+        if let Some(scope) = self.map_arc_scopes.last_mut() {
+            scope.push((name, map_c_ty));
         }
     }
 
@@ -2703,6 +3040,12 @@ impl CGenerator {
                 writeln!(self.out, "{arr_ty}_free(&{v});").unwrap();
             }
         }
+        if let Some(maps) = self.map_arc_scopes.last().cloned() {
+            for (v, map_ty) in maps.iter().rev() {
+                self.write_indent();
+                writeln!(self.out, "{map_ty}_free(&{v});").unwrap();
+            }
+        }
     }
 
     fn emit_loop_releases(&mut self) {
@@ -2721,6 +3064,13 @@ impl CGenerator {
             for (v, arr_ty) in scope.iter().rev() {
                 self.write_indent();
                 writeln!(self.out, "{arr_ty}_free(&{v});").unwrap();
+            }
+        }
+        let map_scopes = self.map_arc_scopes.clone();
+        for scope in map_scopes[marker..].iter().rev() {
+            for (v, map_ty) in scope.iter().rev() {
+                self.write_indent();
+                writeln!(self.out, "{map_ty}_free(&{v});").unwrap();
             }
         }
     }
@@ -2744,6 +3094,16 @@ impl CGenerator {
                 }
                 self.write_indent();
                 writeln!(self.out, "{arr_ty}_free(&{v});").unwrap();
+            }
+        }
+        let map_scopes = self.map_arc_scopes.clone();
+        for scope in map_scopes.iter().rev() {
+            for (v, map_ty) in scope.iter().rev() {
+                if skip_var == Some(v.as_str()) {
+                    continue;
+                }
+                self.write_indent();
+                writeln!(self.out, "{map_ty}_free(&{v});").unwrap();
             }
         }
     }
@@ -2770,63 +3130,107 @@ enum SwitchTarget {
     Discard,
 }
 
-fn collect_block_array_types(
-    block: &Block,
-    seen: &mut BTreeSet<String>,
-    defs: &mut Vec<(String, Type)>,
+fn register_composite_type(
+    ty: &Type,
+    arr_seen: &mut BTreeSet<String>,
+    arr_defs: &mut Vec<(String, Type)>,
+    map_seen: &mut BTreeSet<String>,
+    map_defs: &mut Vec<(String, Type, Type)>,
     opt_structs: &mut BTreeSet<String>,
 ) -> Result<(), CodegenError> {
-    for stmt in &block.stmts {
-        collect_stmt_array_types(stmt, seen, defs, opt_structs)?;
+    match ty {
+        Type::Array(elem) => {
+            register_composite_type(elem, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            let name = c_type_name(ty)?;
+            if arr_seen.insert(name.clone()) {
+                arr_defs.push((name, (**elem).clone()));
+            }
+        }
+        Type::Map(k, v) => {
+            register_composite_type(k, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            register_composite_type(v, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            let k_arr_ty = Type::Array(k.clone());
+            let k_arr_name = c_type_name(&k_arr_ty)?;
+            if arr_seen.insert(k_arr_name.clone()) {
+                arr_defs.push((k_arr_name, (**k).clone()));
+            }
+            let v_arr_ty = Type::Array(v.clone());
+            let v_arr_name = c_type_name(&v_arr_ty)?;
+            if arr_seen.insert(v_arr_name.clone()) {
+                arr_defs.push((v_arr_name, (**v).clone()));
+            }
+            let name = c_type_name(ty)?;
+            if map_seen.insert(name.clone()) {
+                map_defs.push((name, (**k).clone(), (**v).clone()));
+            }
+        }
+        Type::Nullable(inner) => {
+            register_composite_type(inner, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            if let Type::Named(s_name) = inner.as_ref() {
+                opt_structs.insert(s_name.clone());
+            }
+        }
+        Type::Tuple(elems) => {
+            for e in elems {
+                register_composite_type(e, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
 
-fn collect_stmt_array_types(
+fn collect_block_composite_types(
+    block: &Block,
+    arr_seen: &mut BTreeSet<String>,
+    arr_defs: &mut Vec<(String, Type)>,
+    map_seen: &mut BTreeSet<String>,
+    map_defs: &mut Vec<(String, Type, Type)>,
+    opt_structs: &mut BTreeSet<String>,
+) -> Result<(), CodegenError> {
+    for stmt in &block.stmts {
+        collect_stmt_composite_types(stmt, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
+    }
+    Ok(())
+}
+
+fn collect_stmt_composite_types(
     stmt: &Stmt,
-    seen: &mut BTreeSet<String>,
-    defs: &mut Vec<(String, Type)>,
+    arr_seen: &mut BTreeSet<String>,
+    arr_defs: &mut Vec<(String, Type)>,
+    map_seen: &mut BTreeSet<String>,
+    map_defs: &mut Vec<(String, Type, Type)>,
     opt_structs: &mut BTreeSet<String>,
 ) -> Result<(), CodegenError> {
     match stmt {
         Stmt::VarDecl { ty: Some(annot), .. } => {
             let resolved = resolve_type(annot);
-            if let Type::Array(ref elem) = resolved {
-                let name = c_type_name(&resolved)?;
-                if seen.insert(name.clone()) {
-                    defs.push((name, (**elem).clone()));
-                }
-            }
-            if let Type::Nullable(ref inner) = resolved
-                && let Type::Named(ref s_name) = **inner
-            {
-                opt_structs.insert(s_name.clone());
-            }
+            register_composite_type(&resolved, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
         }
         Stmt::If {
             then_block,
             else_branch,
             ..
         } => {
-            collect_block_array_types(then_block, seen, defs, opt_structs)?;
+            collect_block_composite_types(then_block, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
             match else_branch {
                 Some(ElseBranch::Block(b)) => {
-                    collect_block_array_types(b, seen, defs, opt_structs)?
+                    collect_block_composite_types(b, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?
                 }
                 Some(ElseBranch::If(s)) => {
-                    collect_stmt_array_types(s, seen, defs, opt_structs)?
+                    collect_stmt_composite_types(s, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?
                 }
                 None => {}
             }
         }
         Stmt::While { body, .. } | Stmt::ForOf { body, .. } => {
-            collect_block_array_types(body, seen, defs, opt_structs)?;
+            collect_block_composite_types(body, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
         }
         Stmt::ForClassic { init, body, .. } => {
             if let Some(i) = init {
-                collect_stmt_array_types(i, seen, defs, opt_structs)?;
+                collect_stmt_composite_types(i, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
             }
-            collect_block_array_types(body, seen, defs, opt_structs)?;
+            collect_block_composite_types(body, arr_seen, arr_defs, map_seen, map_defs, opt_structs)?;
         }
         _ => {}
     }
@@ -2843,6 +3247,11 @@ fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
         Type::Error => Ok("nami_error_t".to_string()),
         Type::Named(name) => Ok(name.clone()),
         Type::Array(inner) => Ok(format!("nami_arr_{}_t", c_mangle_part(inner)?)),
+        Type::Map(k, v) => Ok(format!(
+            "nami_map_{}_{}_t",
+            c_mangle_part(k)?,
+            c_mangle_part(v)?
+        )),
         Type::Nullable(inner) => match inner.as_ref() {
             Type::Int => Ok("nami_opt_int_t".to_string()),
             Type::Float => Ok("nami_opt_float_t".to_string()),
@@ -2850,6 +3259,9 @@ fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
             Type::String => Ok("nami_opt_string_t".to_string()),
             Type::Error => Ok("nami_opt_error_t".to_string()),
             Type::Named(name) => Ok(format!("nami_opt_{name}_t")),
+            Type::Array(_) | Type::Map(_, _) => {
+                Ok(format!("nami_opt_{}_t", c_mangle_part(inner)?))
+            }
             other => Err(CodegenError {
                 message: format!("C codegen does not support nullable type `{other}?` yet"),
             }),
@@ -2874,6 +3286,14 @@ fn c_zero_value(ty: &Type) -> Result<String, CodegenError> {
         Type::Bool => Ok("false".to_string()),
         Type::String => Ok("nami_str_lit(\"\")".to_string()),
         Type::Nullable(_) => Ok(format!("({}){{ .has_value = false }}", c_type_name(ty)?)),
+        Type::Array(_) => Ok(format!(
+            "({}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}",
+            c_type_name(ty)?
+        )),
+        Type::Map(_, _) => Ok(format!(
+            "({}){{ .entries = NULL, .length = 0, .cap = 0 }}",
+            c_type_name(ty)?
+        )),
         Type::Named(name) => Ok(format!("({name}){{ 0 }}")),
         other => Err(CodegenError {
             message: format!("cannot synthesize zero value for `{other}`"),
@@ -2891,6 +3311,11 @@ fn c_mangle_part(ty: &Type) -> Result<String, CodegenError> {
         Type::Named(name) => Ok(name.clone()),
         Type::Nullable(inner) => Ok(format!("opt_{}", c_mangle_part(inner)?)),
         Type::Array(inner) => Ok(format!("arr_{}", c_mangle_part(inner)?)),
+        Type::Map(k, v) => Ok(format!(
+            "map_{}_{}",
+            c_mangle_part(k)?,
+            c_mangle_part(v)?
+        )),
         other => Err(CodegenError {
             message: format!("unsupported tuple element type `{other}`"),
         }),
@@ -2899,7 +3324,7 @@ fn c_mangle_part(ty: &Type) -> Result<String, CodegenError> {
 
 fn format_var_decl(mutable: bool, ty: &Type, name: &str) -> Result<String, CodegenError> {
     let base = c_type_name(ty)?;
-    if mutable || matches!(ty, Type::Array(_)) {
+    if mutable || matches!(ty, Type::Array(_) | Type::Map(_, _)) {
         Ok(format!("{base} {name}"))
     } else {
         Ok(format!("const {base} {name}"))
@@ -3246,7 +3671,7 @@ function main(): void {
         let program = parse(src).unwrap();
         check(&program).unwrap();
         let c = emit_c(&program).unwrap();
-        assert!(c.contains("typedef struct { int64_t* data; int64_t length; int64_t cap; bool heap; } nami_arr_int_t;"));
+        assert!(c.contains("struct nami_arr_int_t_s { int64_t* data; int64_t length; int64_t cap; bool heap; };"));
         assert!(c.contains("nami_arr_int_t_get(nums, i)"));
         assert!(c.contains("for (int64_t _i_0 = 0; _i_0 < nums.length; _i_0++)"));
     }

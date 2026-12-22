@@ -111,6 +111,36 @@ const parts = "a,b,c".split(",")
 
 > **ARC note:** Bind returned heap strings to a local variable (`const up = p.toUpper()`) before interpolating them inside `` `...${up}...` `` so scope-based ARC frees them automatically.
 
+## Hash Maps (`Map<K, V>`)
+
+Nami includes a built-in, open-addressing hash map `Map<K, V>` initialized with an empty `{}` literal when given a target type annotation:
+
+- **Key types (`K`):** `string`, `int`, or `bool` (`float` keys are rejected at compile time).
+- **Value types (`V`):** Any non-`void` type, including primitives, structs, `T?`, `T[]`, and nested `Map<K2, V2>`.
+- **Memory safety:** Automatically freed at scope exit (including `break`, `continue`, and `return`), with deep-cloning for nested `Map` and `Array` values to prevent double-frees.
+
+| Member / Method | Return Type | Mutates? | Description |
+|---|---|---|---|
+| `m.set(k, v)` | `void` | Yes | Inserts or overwrites entry `k` with `v` |
+| `m.get(k)` | `V?` | No | Returns the stored value or `null` |
+| `m.has(k)` | `bool` | No | Returns `true` if `k` exists in `m` |
+| `m.delete(k)` | `bool` | Yes | Removes `k` and returns `true` if it existed |
+| `m.keys()` | `K[]` | No | Returns a new array of all keys |
+| `m.values()` | `V[]` | No | Returns a new array of all values |
+| `m.clear()` | `void` | Yes | Removes all entries |
+| `m.length` | `int` | No | Current number of entries |
+
+```typescript
+let scores: Map<string, int> = {}
+scores.set("alice", 95)
+const alice = scores.get("alice") ?? 0
+
+let nested: Map<string, Map<string, int>> = {}
+let inner: Map<string, int> = {}
+inner.set("hp", 100)
+nested.set("hero", inner)
+```
+
 ## Operators & Precedence
 
 From lowest to highest precedence:

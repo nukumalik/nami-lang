@@ -42,7 +42,7 @@ cc -O2 -std=c11 → native binary
 
 ## Current Limitations (v0.1/v0.2)
 
-- Maps and generics `<T>` are not yet implemented.
+- User-defined generics `<T>` are not yet implemented (`Map<K, V>` is a built-in monomorphized collection).
 - Arrow functions currently support expression bodies (`x => expr`) inside `map`, `filter`, `find`, and `forEach` (block-body closures stored in variables are not yet implemented).
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
 - `switch` currently targets discriminated unions with `bool` or `string` literal tags.

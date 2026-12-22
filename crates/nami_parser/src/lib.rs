@@ -552,6 +552,17 @@ impl Parser {
                 kind: TypeKind::Error,
                 span: tok.span,
             },
+            TokenKind::Ident(name) if name == "Map" && self.check(&TokenKind::Lt) => {
+                self.advance(); // consume `<`
+                let key_ty = self.parse_type()?;
+                self.expect(&TokenKind::Comma, "`,`")?;
+                let val_ty = self.parse_type()?;
+                let end_tok = self.expect(&TokenKind::Gt, "`>`")?;
+                TypeExpr {
+                    kind: TypeKind::Map(Box::new(key_ty), Box::new(val_ty)),
+                    span: tok.span.merge(end_tok.span),
+                }
+            }
             TokenKind::Ident(name) => TypeExpr {
                 kind: TypeKind::Named(name),
                 span: tok.span,
@@ -1636,5 +1647,21 @@ export function double(n: int): int {
             panic!("expected Function");
         };
         assert!(fd.exported);
+    }
+
+    #[test]
+    fn parses_map_type_and_nested_map() {
+        let src = r#"
+function main(): void {
+  let counts: Map<string, int> = {}
+  let nested: Map<string, Map<string, int>> = {}
+  let tags: Map<int, string[]> = {}
+}
+"#;
+        let program = parse(src).expect("should parse Map types");
+        let Item::Function(fd) = &program.items[0] else {
+            panic!("expected Function");
+        };
+        assert_eq!(fd.body.stmts.len(), 3);
     }
 }

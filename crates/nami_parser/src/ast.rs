@@ -121,6 +121,7 @@ pub enum TypeKind {
     Named(String),
     Nullable(Box<TypeExpr>),
     Array(Box<TypeExpr>),
+    Map(Box<TypeExpr>, Box<TypeExpr>),
     Tuple(Vec<TypeExpr>),
 }
 

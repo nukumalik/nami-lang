@@ -19,6 +19,7 @@ pub enum Type {
     Named(String),
     Nullable(Box<Type>),
     Array(Box<Type>),
+    Map(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
     /// Used internally for builtins like `println` that accept any single value.
     AnyBuiltin,
@@ -38,6 +39,7 @@ impl fmt::Display for Type {
             Type::Named(name) => write!(f, "{name}"),
             Type::Nullable(inner) => write!(f, "{inner}?"),
             Type::Array(inner) => write!(f, "{inner}[]"),
+            Type::Map(k, v) => write!(f, "Map<{k}, {v}>"),
             Type::Tuple(elems) => {
                 let parts: Vec<String> = elems.iter().map(ToString::to_string).collect();
                 write!(f, "[{}]", parts.join(", "))
@@ -987,6 +989,30 @@ impl TypeChecker {
                 Some(Type::Nullable(inner)) => Some(inner.as_ref()),
                 other => other,
             };
+            if let Some(Type::Map(key_ty, val_ty)) = expected_inner {
+                if !matches!(key_ty.as_ref(), Type::String | Type::Int | Type::Bool) {
+                    self.error(
+                        format!(
+                            "map key type must be `string`, `int`, or `bool`, got `{key_ty}`"
+                        ),
+                        expr.span,
+                    );
+                }
+                if **val_ty == Type::Void {
+                    self.error("map value type cannot be `void`".to_string(), expr.span);
+                }
+                if !entries.is_empty() {
+                    self.error(
+                        "map literal initializer must be empty `{}`; use `.set(k, v)` to insert entries"
+                            .to_string(),
+                        expr.span,
+                    );
+                    for (_, val) in entries {
+                        self.check_expr(val);
+                    }
+                }
+                return Type::Map(key_ty.clone(), val_ty.clone());
+            }
             let Some(Type::Named(type_name)) = expected_inner else {
                 self.error(
                     "object literal requires a target struct or union type annotation (e.g. `const u: User = { ... }`)"
@@ -1530,6 +1556,166 @@ impl TypeChecker {
                         }
                     }
 
+                    // Built-in hash map methods
+                    if let Type::Map(key_ty, val_ty) = &obj_ty
+                        && matches!(
+                            property.as_str(),
+                            "set" | "get" | "has" | "delete" | "keys" | "values" | "clear"
+                        )
+                    {
+                        if !matches!(key_ty.as_ref(), Type::String | Type::Int | Type::Bool) {
+                            self.error(
+                                format!(
+                                    "map key type must be `string`, `int`, or `bool`, got `{key_ty}`"
+                                ),
+                                expr.span,
+                            );
+                        }
+                        let is_mutating = matches!(property.as_str(), "set" | "delete" | "clear");
+                        if is_mutating {
+                            match root_ident(object) {
+                                Some(var_name) => {
+                                    if let Some(binding) = self.lookup(var_name)
+                                        && !binding.mutable
+                                    {
+                                        self.error(
+                                            format!(
+                                                "cannot call mutating method `{property}` on `const` map `{var_name}`"
+                                            ),
+                                            expr.span,
+                                        );
+                                    }
+                                }
+                                None => {
+                                    self.error(
+                                        format!(
+                                            "cannot call mutating method `{property}` on a temporary map"
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                            }
+                        }
+                        match property.as_str() {
+                            "set" => {
+                                if args.len() != 2 {
+                                    self.error(
+                                        format!(
+                                            "map `set` expects 2 arguments (key, value), found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                    return Type::Void;
+                                }
+                                let kt = self.check_expr_with_expected(&args[0], Some(key_ty));
+                                if !is_assignable(&kt, key_ty) {
+                                    self.error(
+                                        format!(
+                                            "map `set` key type mismatch: expected `{key_ty}`, got `{kt}`"
+                                        ),
+                                        args[0].span,
+                                    );
+                                }
+                                let vt = self.check_expr_with_expected(&args[1], Some(val_ty));
+                                if !self.is_assignable_or_iface(&vt, val_ty, args[1].span) {
+                                    self.error(
+                                        format!(
+                                            "map `set` value type mismatch: expected `{val_ty}`, got `{vt}`"
+                                        ),
+                                        args[1].span,
+                                    );
+                                }
+                                return Type::Void;
+                            }
+                            "get" => {
+                                if args.len() != 1 {
+                                    self.error(
+                                        format!(
+                                            "map `get` expects 1 argument (key), found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                    return Type::Nullable(val_ty.clone());
+                                }
+                                let kt = self.check_expr_with_expected(&args[0], Some(key_ty));
+                                if !is_assignable(&kt, key_ty) {
+                                    self.error(
+                                        format!(
+                                            "map `get` key type mismatch: expected `{key_ty}`, got `{kt}`"
+                                        ),
+                                        args[0].span,
+                                    );
+                                }
+                                return if matches!(val_ty.as_ref(), Type::Nullable(_)) {
+                                    (**val_ty).clone()
+                                } else {
+                                    Type::Nullable(val_ty.clone())
+                                };
+                            }
+                            "has" | "delete" => {
+                                if args.len() != 1 {
+                                    self.error(
+                                        format!(
+                                            "map `{property}` expects 1 argument (key), found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                    return Type::Bool;
+                                }
+                                let kt = self.check_expr_with_expected(&args[0], Some(key_ty));
+                                if !is_assignable(&kt, key_ty) {
+                                    self.error(
+                                        format!(
+                                            "map `{property}` key type mismatch: expected `{key_ty}`, got `{kt}`"
+                                        ),
+                                        args[0].span,
+                                    );
+                                }
+                                return Type::Bool;
+                            }
+                            "keys" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "map `keys` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Array(key_ty.clone());
+                            }
+                            "values" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "map `values` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Array(val_ty.clone());
+                            }
+                            "clear" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "map `clear` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Void;
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+
                     // Built-in dynamic array methods
                     if let Type::Array(elem_ty) = &obj_ty
                         && matches!(
@@ -1905,6 +2091,7 @@ impl TypeChecker {
                     (Type::Error, "message") => Type::String,
                     (Type::String, "length") => Type::Int,
                     (Type::Array(_), "length") => Type::Int,
+                    (Type::Map(_, _), "length") => Type::Int,
                     (Type::Named(type_name), prop) => {
                         if let Some(iface) = self.interfaces.get(&type_name) {
                             if let Some((_, field_ty)) = iface.fields.iter().find(|(n, _)| n == prop)
@@ -1968,6 +2155,7 @@ impl TypeChecker {
                     (Type::Error, "message") => Type::String,
                     (Type::String, "length") => Type::Int,
                     (Type::Array(_), "length") => Type::Int,
+                    (Type::Map(_, _), "length") => Type::Int,
                     (Type::Named(struct_name), prop) => {
                         let Some(fields) = self.structs.get(&struct_name) else {
                             self.error(format!("unknown type `{struct_name}`"), expr.span);
@@ -2453,6 +2641,9 @@ pub fn resolve_type(ty: &TypeExpr) -> Type {
         TypeKind::Named(name) => Type::Named(name.clone()),
         TypeKind::Nullable(inner) => Type::Nullable(Box::new(resolve_type(inner))),
         TypeKind::Array(inner) => Type::Array(Box::new(resolve_type(inner))),
+        TypeKind::Map(k, v) => {
+            Type::Map(Box::new(resolve_type(k)), Box::new(resolve_type(v)))
+        }
         TypeKind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve_type).collect()),
     }
 }
@@ -3089,5 +3280,51 @@ function main(): void {
 }
 "#;
         assert!(check_src(bad).is_err());
+    }
+
+    #[test]
+    fn checks_maps_and_nested_maps() {
+        let ok = r#"
+function main(): void {
+  let scores: Map<string, int> = {}
+  scores.set("alice", 95)
+  scores.set("bob", 88)
+  const a = scores.get("alice") ?? 0
+  const hasBob = scores.has("bob")
+  const ks = scores.keys()
+  const vs = scores.values()
+  println(`${a} ${hasBob} ${ks.length} ${vs.length} ${scores.length}`)
+  scores.delete("bob")
+  scores.clear()
+
+  let byId: Map<int, string> = {}
+  byId.set(1, "one")
+
+  let flags: Map<bool, string> = {}
+  flags.set(true, "yes")
+
+  let nested: Map<string, Map<string, int>> = {}
+  let inner: Map<string, int> = {}
+  inner.set("x", 42)
+  nested.set("grp", inner)
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        let bad_const = r#"
+function main(): void {
+  const m: Map<string, int> = {}
+  m.set("a", 1)
+}
+"#;
+        assert!(check_src(bad_const).is_err());
+
+        let bad_key = r#"
+function main(): void {
+  let m: Map<float, int> = {}
+  m.set(1.5, 1)
+}
+"#;
+        assert!(check_src(bad_key).is_err());
     }
 }
