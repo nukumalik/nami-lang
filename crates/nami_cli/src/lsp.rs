@@ -27,7 +27,7 @@ pub fn run_lsp_server() {
             "initialize" => {
                 if let Some(req_id) = id {
                     let resp = format!(
-                        r#"{{"jsonrpc":"2.0","id":{},"result":{{"capabilities":{{"textDocumentSync":1,"documentFormattingProvider":true,"hoverProvider":true}},"serverInfo":{{"name":"nami-lsp","version":"0.2.0"}}}}}}"#,
+                        r#"{{"jsonrpc":"2.0","id":{},"result":{{"capabilities":{{"textDocumentSync":1,"documentFormattingProvider":true,"hoverProvider":true,"definitionProvider":true,"completionProvider":{{"triggerCharacters":["."]}}}},"serverInfo":{{"name":"nami-lsp","version":"0.2.0"}}}}}}"#,
                         id_to_json(&req_id)
                     );
                     write_message(&mut writer, &resp);
@@ -142,6 +142,57 @@ pub fn run_lsp_server() {
                         ),
                         None => "null".to_string(),
                     };
+                    let resp = format!(
+                        r#"{{"jsonrpc":"2.0","id":{},"result":{result}}}"#,
+                        id_to_json(&req_id)
+                    );
+                    write_message(&mut writer, &resp);
+                }
+            }
+            "textDocument/completion" => {
+                if let Some(req_id) = id {
+                    let items = (|| {
+                        let params = msg.get("params")?;
+                        let uri = params.get("textDocument")?.get_str("uri")?;
+                        let pos = params.get("position")?;
+                        let line = pos.get_num("line")? as usize;
+                        let character = pos.get_num("character")? as usize;
+                        let src = docs.get(uri)?;
+                        Some(completion_items_json(src, line, character))
+                    })()
+                    .unwrap_or_else(|| "[]".to_string());
+                    let resp = format!(
+                        r#"{{"jsonrpc":"2.0","id":{},"result":{items}}}"#,
+                        id_to_json(&req_id)
+                    );
+                    write_message(&mut writer, &resp);
+                }
+            }
+            "textDocument/definition" => {
+                if let Some(req_id) = id {
+                    let result = (|| {
+                        let params = msg.get("params")?;
+                        let uri = params.get("textDocument")?.get_str("uri")?;
+                        let pos = params.get("position")?;
+                        let line = pos.get_num("line")? as usize;
+                        let character = pos.get_num("character")? as usize;
+                        let src = docs.get(uri)?;
+                        let word = word_at_position(src, line, character)?;
+                        let span = definition_span_for(src, &word)?;
+                        let dline = span.line.saturating_sub(1);
+                        let dcol = span.col.saturating_sub(1);
+                        let dlen = if span.end > span.start {
+                            span.end - span.start
+                        } else {
+                            word.len()
+                        };
+                        Some(format!(
+                            r#"{{"uri":{},"range":{{"start":{{"line":{dline},"character":{dcol}}},"end":{{"line":{dline},"character":{}}}}}}}"#,
+                            json_str(uri),
+                            dcol + dlen
+                        ))
+                    })()
+                    .unwrap_or_else(|| "null".to_string());
                     let resp = format!(
                         r#"{{"jsonrpc":"2.0","id":{},"result":{result}}}"#,
                         id_to_json(&req_id)
@@ -341,6 +392,191 @@ fn hover_info_for(src: &str, word: &str) -> Option<String> {
                     u.name
                 ));
             }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn completion_items_json(src: &str, line: usize, character: usize) -> String {
+    let mut items: Vec<String> = Vec::new();
+    let push_item = |out: &mut Vec<String>, label: &str, kind: u8, detail: &str| {
+        out.push(format!(
+            r#"{{"label":{},"kind":{kind},"detail":{}}}"#,
+            json_str(label),
+            json_str(detail)
+        ));
+    };
+
+    let line_text = src.lines().nth(line).unwrap_or("");
+    let before = line_text
+        .chars()
+        .take(character)
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    let is_member_ctx = before.ends_with('.');
+
+    if is_member_ctx {
+        // Common built-in properties & methods
+        for (name, detail) in [
+            ("length", "int"),
+            ("trim", "(): string"),
+            ("toUpper", "(): string"),
+            ("toLower", "(): string"),
+            ("includes", "(sub: string): bool"),
+            ("startsWith", "(prefix: string): bool"),
+            ("endsWith", "(suffix: string): bool"),
+            ("replace", "(from: string, to: string): string"),
+            ("split", "(sep: string): string[]"),
+            ("push", "(val: T): void"),
+            ("pop", "(): T?"),
+            ("isEmpty", "(): bool"),
+            ("first", "(): T?"),
+            ("last", "(): T?"),
+            ("contains", "(val: T): bool"),
+            ("indexOf", "(val: T): int?"),
+            ("clear", "(): void"),
+            ("shift", "(): T?"),
+            ("unshift", "(val: T): void"),
+            ("reverse", "(): void"),
+            ("join", "(sep: string): string"),
+            ("map", "(x => expr): U[]"),
+            ("filter", "(x => cond): T[]"),
+            ("find", "(x => cond): T?"),
+            ("forEach", "(x => expr): void"),
+            ("set", "(key: K, val: V): void"),
+            ("get", "(key: K): V?"),
+            ("has", "(key: K): bool"),
+            ("delete", "(key: K): bool"),
+            ("keys", "(): K[]"),
+            ("values", "(): V[]"),
+            ("isNull", "(): bool"),
+            ("asBool", "(): bool?"),
+            ("asInt", "(): int?"),
+            ("asFloat", "(): float?"),
+            ("asString", "(): string?"),
+            ("at", "(index: int): JsonValue?"),
+        ] {
+            push_item(&mut items, name, 2, detail);
+        }
+        if let Ok(program) = parse(src) {
+            for item in &program.items {
+                match item {
+                    Item::TypeDecl(t) => {
+                        for f in &t.fields {
+                            push_item(
+                                &mut items,
+                                &f.name,
+                                5,
+                                &format!("{}.{}", t.name, resolve_type(&f.ty)),
+                            );
+                        }
+                    }
+                    Item::Function(f) if f.receiver.is_some() => {
+                        push_item(&mut items, &f.name, 2, "method");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    } else {
+        for kw in [
+            "const",
+            "let",
+            "function",
+            "type",
+            "ref",
+            "weak",
+            "interface",
+            "if",
+            "else",
+            "for",
+            "while",
+            "break",
+            "continue",
+            "return",
+            "switch",
+            "case",
+            "import",
+            "export",
+            "from",
+            "test",
+            "true",
+            "false",
+            "null",
+        ] {
+            push_item(&mut items, kw, 14, "keyword");
+        }
+        for ty in [
+            "int",
+            "float",
+            "bool",
+            "string",
+            "void",
+            "Error",
+            "Map",
+            "JsonValue",
+        ] {
+            push_item(&mut items, ty, 22, "type");
+        }
+        for (name, detail) in [
+            ("println", "(value): void"),
+            ("readFile", "(path: string): [string, Error?]"),
+            (
+                "writeFile",
+                "(path: string, content: string): [bool, Error?]",
+            ),
+            ("args", "(): string[]"),
+            ("exit", "(code: int): void"),
+            ("env", "(name: string): string?"),
+            ("cwd", "(): [string, Error?]"),
+            ("fileExists", "(path: string): bool"),
+            ("removeFile", "(path: string): [bool, Error?]"),
+            ("parseJSON", "(src: string): [JsonValue, Error?]"),
+            ("toJSON", "(val: JsonValue): string"),
+            ("toInt", "(value): int?"),
+            ("toFloat", "(value): float?"),
+            ("toString", "(value): string"),
+            ("toBool", "(value): bool"),
+            ("assert", "(cond: bool, msg?: string): void"),
+            ("assertEq", "(actual: T, expected: T): void"),
+        ] {
+            push_item(&mut items, name, 3, detail);
+        }
+        if let Ok(program) = parse(src) {
+            for item in &program.items {
+                match item {
+                    Item::Function(f) if f.receiver.is_none() => {
+                        push_item(&mut items, &f.name, 3, "function");
+                    }
+                    Item::TypeDecl(t) => {
+                        let d = if t.is_ref { "ref type" } else { "type" };
+                        push_item(&mut items, &t.name, 22, d);
+                    }
+                    Item::UnionDecl(u) => {
+                        push_item(&mut items, &u.name, 22, "union");
+                    }
+                    Item::InterfaceDecl(i) => {
+                        push_item(&mut items, &i.name, 8, "interface");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    format!("[{}]", items.join(","))
+}
+
+fn definition_span_for(src: &str, word: &str) -> Option<Span> {
+    let program = parse(src).ok()?;
+    for item in &program.items {
+        match item {
+            Item::Function(f) if f.name == word => return Some(f.span),
+            Item::TypeDecl(t) if t.name == word => return Some(t.span),
+            Item::UnionDecl(u) if u.name == word => return Some(u.span),
+            Item::InterfaceDecl(i) if i.name == word => return Some(i.span),
             _ => {}
         }
     }
@@ -623,5 +859,23 @@ mod tests {
         let j = diag_to_json(span, "type mismatch", src);
         assert!(j.contains(r#""line":0,"character":15"#));
         assert!(j.contains(r#""message":"type mismatch""#));
+    }
+
+    #[test]
+    fn computes_completions_and_definitions() {
+        let src = "function helper(): int {\n  return 1\n}\nref type Node = { value: int }\nfunction main(): void {\n  const x = helper()\n}\n";
+        let top = completion_items_json(src, 5, 2);
+        assert!(top.contains(r#""label":"helper""#));
+        assert!(top.contains(r#""label":"Node""#));
+        assert!(top.contains(r#""label":"parseJSON""#));
+
+        let member = completion_items_json("  foo.", 0, 6);
+        assert!(member.contains(r#""label":"push""#));
+        assert!(member.contains(r#""label":"asString""#));
+
+        let span = definition_span_for(src, "helper").unwrap();
+        assert_eq!(span.line, 1);
+        let nspan = definition_span_for(src, "Node").unwrap();
+        assert_eq!(nspan.line, 4);
     }
 }

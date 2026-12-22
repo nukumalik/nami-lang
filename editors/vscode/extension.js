@@ -2,12 +2,16 @@
 
 const vscode = require("vscode");
 const { spawn } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
 
 let proc = null;
 let reqId = 1;
 const pending = new Map();
 let recvBuf = Buffer.alloc(0);
 let diagCollection = null;
+let output = null;
 
 function send(msg) {
   if (!proc || !proc.stdin || proc.stdin.destroyed) return;
@@ -71,19 +75,47 @@ function onStdoutData(chunk) {
   }
 }
 
-function startServer(context) {
+function resolveNamiBinary(context) {
   const cfg = vscode.workspace.getConfiguration("nami");
-  const namiPath = cfg.get("executablePath") || "nami";
+  const configured = cfg.get("executablePath");
+  if (configured && configured !== "nami" && fs.existsSync(configured)) {
+    return configured;
+  }
+  const candidates = [];
+  if (vscode.workspace.workspaceFolders) {
+    for (const wf of vscode.workspace.workspaceFolders) {
+      candidates.push(path.join(wf.uri.fsPath, "target", "release", "nami"));
+      candidates.push(path.join(wf.uri.fsPath, "target", "debug", "nami"));
+    }
+  }
+  candidates.push(path.resolve(context.extensionPath, "..", "..", "target", "release", "nami"));
+  candidates.push(path.resolve(context.extensionPath, "..", "..", "target", "debug", "nami"));
+  candidates.push(path.join(os.homedir(), ".cargo", "bin", "nami"));
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return configured || "nami";
+}
+
+function startServer(context) {
+  output = vscode.window.createOutputChannel("Nami LSP");
+  context.subscriptions.push(output);
+  const namiPath = resolveNamiBinary(context);
+  output.appendLine(`Starting Nami LSP: ${namiPath} lsp`);
+
   diagCollection = vscode.languages.createDiagnosticCollection("nami");
   context.subscriptions.push(diagCollection);
 
   try {
-    proc = spawn(namiPath, ["lsp"], { stdio: ["pipe", "pipe", "ignore"] });
-  } catch (_) {
+    proc = spawn(namiPath, ["lsp"], { stdio: ["pipe", "pipe", "pipe"] });
+  } catch (err) {
+    output.appendLine(`Failed to spawn: ${err}`);
     return;
   }
   proc.stdout.on("data", onStdoutData);
-  proc.on("error", () => {
+  proc.stderr.on("data", (chunk) => output.append(chunk.toString("utf8")));
+  proc.on("error", (err) => {
+    output.appendLine(`LSP process error: ${err.message}`);
     proc = null;
   });
 
@@ -173,6 +205,40 @@ function activate(context) {
               new vscode.Position(e.range.end.line, e.range.end.character)
             ),
             e.newText
+          )
+        );
+      },
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      "nami",
+      {
+        async provideCompletionItems(doc, position) {
+          const items = await request("textDocument/completion", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: position.line, character: position.character },
+          });
+          if (!Array.isArray(items)) return [];
+          return items.map((it) => {
+            const item = new vscode.CompletionItem(it.label, it.kind || vscode.CompletionItemKind.Text);
+            if (it.detail) item.detail = it.detail;
+            return item;
+          });
+        },
+      },
+      "."
+    ),
+    vscode.languages.registerDefinitionProvider("nami", {
+      async provideDefinition(doc, position) {
+        const loc = await request("textDocument/definition", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character },
+        });
+        if (!loc || !loc.uri || !loc.range) return null;
+        return new vscode.Location(
+          vscode.Uri.parse(loc.uri),
+          new vscode.Range(
+            new vscode.Position(loc.range.start.line, loc.range.start.character),
+            new vscode.Position(loc.range.end.line, loc.range.end.character)
           )
         );
       },
