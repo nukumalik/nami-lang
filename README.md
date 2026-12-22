@@ -42,3 +42,4 @@ Full documentation lives in [`docs/`](docs/README.md):
 6. [Arrays & Loops](docs/06-arrays-and-loops.md)
 7. [Type Conversions](docs/07-type-conversions.md)
 8. [Compiler Architecture & Roadmap](docs/08-architecture-and-roadmap.md)
+9. [Benchmarks](docs/09-benchmarks.md)

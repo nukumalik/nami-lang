@@ -14,6 +14,7 @@ This documentation accurately reflects the current **v0.1 compiler** in this rep
 6. [Arrays & Loops](06-arrays-and-loops.md) — `T[]`, bounds-checked indexing, `for..of`, C-style `for`, and `while`
 7. [Type Conversions](07-type-conversions.md) — explicit `toInt`, `toFloat`, `toString`, and `toBool`
 8. [Compiler Architecture & Roadmap](08-architecture-and-roadmap.md) — crate pipeline, C11 lowering, current limitations, and planned milestones
+9. [Benchmarks](09-benchmarks.md) — head-to-head results vs C (GCC `-O2`), Rust, Node.js v24, and Python 3.14
 
 ## Identity Summary
 
