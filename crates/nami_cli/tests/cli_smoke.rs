@@ -60,3 +60,72 @@ fn rejects_unknown_command_and_missing_file() {
         .unwrap();
     assert!(!missing.status.success());
 }
+
+#[test]
+fn runs_multi_file_modules_and_enforces_export_and_cycles() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let entry = manifest_dir.join("../../examples/modules/main.nm");
+    let out = Command::new(nami_bin())
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("run multi-file module example");
+    assert!(
+        out.status.success(),
+        "module run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("addAndDouble(10, 11) = 42"));
+    assert!(stdout.contains("Hello from module, Alice!"));
+
+    // Reject importing a private (non-exported) symbol
+    let tmp = std::env::temp_dir().join(format!("nami_mod_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(
+        tmp.join("lib.nm"),
+        "function secret(): int { return 1 }\nexport function pubFn(): int { return 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("bad_priv.nm"),
+        "import { secret } from \"./lib\"\nfunction main(): void { println(secret()) }\n",
+    )
+    .unwrap();
+    let priv_out = Command::new(nami_bin())
+        .arg("check")
+        .arg(tmp.join("bad_priv.nm"))
+        .output()
+        .unwrap();
+    assert!(!priv_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&priv_out.stderr).contains("is private"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&priv_out.stderr)
+    );
+
+    // Reject circular imports
+    std::fs::write(
+        tmp.join("a.nm"),
+        "import { b } from \"./b\"\nexport function a(): int { return b() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("b.nm"),
+        "import { a } from \"./a\"\nexport function b(): int { return a() }\n",
+    )
+    .unwrap();
+    let cyc_out = Command::new(nami_bin())
+        .arg("check")
+        .arg(tmp.join("a.nm"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(!cyc_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&cyc_out.stderr).contains("circular import"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&cyc_out.stderr)
+    );
+}

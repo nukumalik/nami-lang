@@ -3,9 +3,9 @@ pub mod ast;
 use std::fmt;
 
 use ast::{
-    BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, InterfaceDecl,
-    InterfaceMethod, Item, Param, Program, Stmt, StructField, SwitchArm, TagValue, TemplatePart,
-    TypeDecl, TypeExpr, TypeKind, UnaryOp, UnionDecl, UnionVariant,
+    BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, ImportDecl,
+    InterfaceDecl, InterfaceMethod, Item, Param, Program, Stmt, StructField, SwitchArm, TagValue,
+    TemplatePart, TypeDecl, TypeExpr, TypeKind, UnaryOp, UnionDecl, UnionVariant,
 };
 use nami_lexer::{Lexer, Span, Token, TokenKind};
 
@@ -120,10 +120,14 @@ impl Parser {
     }
 
     fn parse_item(&mut self) -> Result<Item, ParseError> {
+        if self.check(&TokenKind::Import) {
+            return Ok(Item::Import(self.parse_import()?));
+        }
+        let exported = self.eat(&TokenKind::Export);
         match &self.peek().kind {
-            TokenKind::Function => Ok(Item::Function(self.parse_function()?)),
-            TokenKind::Type => self.parse_type_or_union(),
-            TokenKind::Interface => Ok(Item::InterfaceDecl(self.parse_interface()?)),
+            TokenKind::Function => Ok(Item::Function(self.parse_function(exported)?)),
+            TokenKind::Type => self.parse_type_or_union(exported),
+            TokenKind::Interface => Ok(Item::InterfaceDecl(self.parse_interface(exported)?)),
             other => Err(ParseError {
                 message: format!("expected top-level declaration, found {:?}", other),
                 span: self.peek().span,
@@ -131,7 +135,40 @@ impl Parser {
         }
     }
 
-    fn parse_interface(&mut self) -> Result<InterfaceDecl, ParseError> {
+    fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
+        let kw = self.expect(&TokenKind::Import, "`import`")?;
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut names = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while self.eat(&TokenKind::Comma) {}
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            let (name, _) = self.expect_ident("imported symbol name")?;
+            names.push(name);
+            while self.eat(&TokenKind::Comma) {}
+        }
+        self.expect(&TokenKind::RBrace, "`}`")?;
+        self.expect(&TokenKind::From, "`from`")?;
+        let path_tok = self.advance();
+        let path = match path_tok.kind {
+            TokenKind::StringLit(s) => s,
+            other => {
+                return Err(ParseError {
+                    message: format!("expected module path string, found {:?}", other),
+                    span: path_tok.span,
+                });
+            }
+        };
+        let end = self.eat_optional_semicolon().unwrap_or(path_tok.span);
+        Ok(ImportDecl {
+            names,
+            path,
+            span: kw.span.merge(end),
+        })
+    }
+
+    fn parse_interface(&mut self, exported: bool) -> Result<InterfaceDecl, ParseError> {
         let kw = self.expect(&TokenKind::Interface, "`interface`")?;
         let (name, _) = self.expect_ident("interface name")?;
         self.expect(&TokenKind::LBrace, "`{`")?;
@@ -194,6 +231,7 @@ impl Parser {
 
         let close = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(InterfaceDecl {
+            exported,
             name,
             fields,
             methods,
@@ -201,14 +239,14 @@ impl Parser {
         })
     }
 
-    fn parse_type_or_union(&mut self) -> Result<Item, ParseError> {
+    fn parse_type_or_union(&mut self, exported: bool) -> Result<Item, ParseError> {
         let kw = self.expect(&TokenKind::Type, "`type`")?;
         let (name, _) = self.expect_ident("type name")?;
         self.expect(&TokenKind::Eq, "`=`")?;
 
         // Leading `|` always indicates a discriminated union declaration
         if self.eat(&TokenKind::Pipe) {
-            return self.parse_union_variants(kw.span, name);
+            return self.parse_union_variants(exported, kw.span, name);
         }
 
         // Peek inside `{ ... }` by parsing fields/tags cleanly:
@@ -291,12 +329,14 @@ impl Parser {
             }
             let end_span = variants.last().map(|v| v.span).unwrap_or(close.span);
             Ok(Item::UnionDecl(UnionDecl {
+                exported,
                 name,
                 variants,
                 span: kw.span.merge(end_span),
             }))
         } else {
             Ok(Item::TypeDecl(TypeDecl {
+                exported,
                 name,
                 fields: struct_fields,
                 span: kw.span.merge(close.span),
@@ -314,7 +354,12 @@ impl Parser {
         }
     }
 
-    fn parse_union_variants(&mut self, kw_span: Span, name: String) -> Result<Item, ParseError> {
+    fn parse_union_variants(
+        &mut self,
+        exported: bool,
+        kw_span: Span,
+        name: String,
+    ) -> Result<Item, ParseError> {
         let mut variants = Vec::new();
         variants.push(self.parse_union_variant()?);
         loop {
@@ -326,6 +371,7 @@ impl Parser {
         }
         let end_span = variants.last().map(|v| v.span).unwrap_or(kw_span);
         Ok(Item::UnionDecl(UnionDecl {
+            exported,
             name,
             variants,
             span: kw_span.merge(end_span),
@@ -392,7 +438,7 @@ impl Parser {
         })
     }
 
-    fn parse_function(&mut self) -> Result<FunctionDecl, ParseError> {
+    fn parse_function(&mut self, exported: bool) -> Result<FunctionDecl, ParseError> {
         let fn_tok = self.expect(&TokenKind::Function, "`function`")?;
 
         // Check for extension method syntax: `function Type.method(self, ...)`
@@ -469,6 +515,7 @@ impl Parser {
         let span = fn_tok.span.merge(body.span);
 
         Ok(FunctionDecl {
+            exported,
             receiver,
             name,
             params,
@@ -1510,5 +1557,34 @@ interface Named {
         assert_eq!(id.methods.len(), 1);
         assert_eq!(id.methods[0].name, "greet");
         assert_eq!(id.methods[0].params.len(), 1);
+    }
+
+    #[test]
+    fn parses_import_and_export_declarations() {
+        let src = r#"
+import { add, User } from "./math"
+import { helper } from "./util.nm"
+
+export type Point = { x: int, y: int }
+export function double(n: int): int {
+  return n * 2
+}
+"#;
+        let program = parse(src).expect("should parse import/export");
+        let Item::Import(imp1) = &program.items[0] else {
+            panic!("expected Import");
+        };
+        assert_eq!(imp1.names, vec!["add".to_string(), "User".to_string()]);
+        assert_eq!(imp1.path, "./math");
+
+        let Item::TypeDecl(td) = &program.items[2] else {
+            panic!("expected TypeDecl");
+        };
+        assert!(td.exported);
+
+        let Item::Function(fd) = &program.items[3] else {
+            panic!("expected Function");
+        };
+        assert!(fd.exported);
     }
 }

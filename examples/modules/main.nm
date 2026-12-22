@@ -1,0 +1,10 @@
+import { addAndDouble } from "./math"
+import { User } from "./user.nm"
+
+function main(): void {
+  const result = addAndDouble(10, 11)
+  println(`addAndDouble(10, 11) = ${result}`)
+
+  const alice: User = { id: 1, name: "Alice" }
+  println(alice.greet())
+}

@@ -1,0 +1,7 @@
+function doubleHelper(x: int): int {
+  return x * 2
+}
+
+export function addAndDouble(a: int, b: int): int {
+  return doubleHelper(a + b)
+}

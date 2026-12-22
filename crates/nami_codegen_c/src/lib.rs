@@ -118,6 +118,7 @@ impl CGenerator {
 
         for item in &program.items {
             match item {
+                Item::Import(_) => {}
                 Item::InterfaceDecl(id) => {
                     let fields = id
                         .fields

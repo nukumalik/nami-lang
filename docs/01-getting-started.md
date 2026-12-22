@@ -21,7 +21,7 @@ cargo build --release -p nami_cli
 ## CLI Commands
 
 ```bash
-nami <command> <file.nm> [-o <output>]
+nami <command> [file.nm] [-o <output>]
 ```
 
 | Command | Description |
@@ -31,7 +31,7 @@ nami <command> <file.nm> [-o <output>]
 | `nami check <file.nm>` | Parse and run the full type checker without generating C |
 | `nami emit-c <file.nm>` | Type-check and print the generated ISO C11 code to stdout |
 | `nami build <file.nm> [-o <out>]` | Compile to a native executable (defaults to `./<file_stem>`) |
-| `nami run <file.nm>` | Compile to a temporary native binary, run it, and remove the temp binary |
+| `nami run [file.nm]` | Compile to a temporary native binary, run it, and remove the temp binary (defaults to `main.nm` or `src/main.nm`) |
 
 ## Your First Program
 
@@ -82,3 +82,4 @@ Hello, John Doe!
 | `examples/arc_strings.nm` | Compile-time ARC for heap strings (reassignment, copy, move, loop release) |
 | `examples/propagation_and_chaining.nm` | Error propagation (`?`) for `[T, Error?]` and `T?`, optional chaining (`?.`) |
 | `examples/interfaces.nm` | Structural `interface` (fields + methods), polymorphism, heterogeneous `Named[]` |
+| `examples/modules/main.nm` | Multi-file `import`/`export` (optional `.nm` extension), strict exports |

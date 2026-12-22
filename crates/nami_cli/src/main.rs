@@ -1,54 +1,66 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, process};
 
 use nami_codegen_c::emit_c;
 use nami_lexer::Lexer;
+use nami_parser::ast::{Item, Program};
 use nami_parser::parse;
 use nami_types::check;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!("Usage: nami <lex|parse|check|emit-c|build|run> <file.nm> [-o <output>]");
+    if args.len() < 2 {
+        eprintln!("Usage: nami <lex|parse|check|emit-c|build|run> [file.nm] [-o <output>]");
         process::exit(1);
     }
 
     let cmd = args[1].as_str();
-    let path = Path::new(&args[2]);
-    let src = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) => {
-            eprintln!("Error reading {}: {}", path.display(), err);
+    let (explicit_path, rest_args) = if args.len() >= 3 && !args[2].starts_with('-') {
+        (Some(PathBuf::from(&args[2])), &args[3..])
+    } else {
+        (None, &args[2..])
+    };
+    let path_buf = match explicit_path {
+        Some(p) => p,
+        None if matches!(cmd, "check" | "emit-c" | "build" | "run") => resolve_default_entry(),
+        None => {
+            eprintln!("Usage: nami {cmd} <file.nm>");
             process::exit(1);
         }
     };
+    let path = path_buf.as_path();
 
     match cmd {
         "lex" => {
+            let src = read_source(path);
             let tokens = Lexer::new(&src).tokenize();
             for tok in tokens {
                 println!("{:?}", tok);
             }
         }
-        "parse" => match parse(&src) {
-            Ok(program) => println!("{:#?}", program),
-            Err(err) => {
-                eprintln!("{}", err);
-                process::exit(1);
+        "parse" => {
+            let src = read_source(path);
+            match parse(&src) {
+                Ok(program) => println!("{:#?}", program),
+                Err(err) => {
+                    eprintln!("{}", err);
+                    process::exit(1);
+                }
             }
-        },
+        }
         "check" => {
-            let _ = compile_to_ast_and_check(&src);
+            let _ = load_and_check(path);
             println!("OK: {} passed type check", path.display());
         }
         "emit-c" => {
-            let c_code = compile_to_c(&src);
+            let c_code = compile_to_c(path);
             print!("{}", c_code);
         }
         "build" => {
-            let out_path = if args.len() >= 5 && args[3] == "-o" {
-                PathBuf::from(&args[4])
+            let out_path = if rest_args.len() >= 2 && rest_args[0] == "-o" {
+                PathBuf::from(&rest_args[1])
             } else {
                 let stem = path
                     .file_stem()
@@ -56,12 +68,12 @@ fn main() {
                     .unwrap_or("nami_out");
                 PathBuf::from(stem)
             };
-            let c_code = compile_to_c(&src);
+            let c_code = compile_to_c(path);
             build_native(&c_code, &out_path);
             println!("Built native binary: {}", out_path.display());
         }
         "run" => {
-            let c_code = compile_to_c(&src);
+            let c_code = compile_to_c(path);
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -89,13 +101,150 @@ fn main() {
     }
 }
 
-fn compile_to_ast_and_check(src: &str) -> nami_parser::ast::Program {
-    let program = match parse(src) {
-        Ok(program) => program,
+fn resolve_default_entry() -> PathBuf {
+    for candidate in ["main.nm", "src/main.nm"] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return p;
+        }
+    }
+    eprintln!(
+        "No entry file specified and neither `main.nm` nor `src/main.nm` was found in the current directory."
+    );
+    process::exit(1);
+}
+
+fn read_source(path: &Path) -> String {
+    match fs::read_to_string(path) {
+        Ok(content) => content,
         Err(err) => {
-            eprintln!("{}", err);
+            eprintln!("Error reading {}: {}", path.display(), err);
             process::exit(1);
         }
+    }
+}
+
+struct ModuleLoader {
+    visiting: HashSet<PathBuf>,
+    loaded: HashSet<PathBuf>,
+    exports: HashMap<PathBuf, HashMap<String, bool>>, // path -> (symbol_name -> is_exported)
+    merged_items: Vec<Item>,
+}
+
+impl ModuleLoader {
+    fn new() -> Self {
+        Self {
+            visiting: HashSet::new(),
+            loaded: HashSet::new(),
+            exports: HashMap::new(),
+            merged_items: Vec::new(),
+        }
+    }
+
+    fn resolve_module_path(from_file: &Path, spec: &str) -> Result<PathBuf, String> {
+        let base_dir = from_file.parent().unwrap_or_else(|| Path::new("."));
+        let candidate = if spec.ends_with(".nm") {
+            base_dir.join(spec)
+        } else {
+            base_dir.join(format!("{spec}.nm"))
+        };
+        fs::canonicalize(&candidate).map_err(|e| {
+            format!(
+                "Module error: cannot resolve `{spec}` from `{}` ({e})",
+                from_file.display()
+            )
+        })
+    }
+
+    fn load(&mut self, path: &Path) -> Result<(), String> {
+        let canon = fs::canonicalize(path)
+            .map_err(|e| format!("Error reading {}: {e}", path.display()))?;
+
+        if self.loaded.contains(&canon) {
+            return Ok(());
+        }
+        if !self.visiting.insert(canon.clone()) {
+            return Err(format!(
+                "Module error: circular import detected involving `{}`",
+                canon.display()
+            ));
+        }
+
+        let src = fs::read_to_string(&canon)
+            .map_err(|e| format!("Error reading {}: {e}", canon.display()))?;
+        let program = parse(&src).map_err(|e| format!("{}: {e}", canon.display()))?;
+
+        // Collect declarations & export visibility for this module
+        let mut decls = HashMap::new();
+        for item in &program.items {
+            match item {
+                Item::Function(f) if f.receiver.is_none() => {
+                    decls.insert(f.name.clone(), f.exported);
+                }
+                Item::TypeDecl(t) => {
+                    decls.insert(t.name.clone(), t.exported);
+                }
+                Item::UnionDecl(u) => {
+                    decls.insert(u.name.clone(), u.exported);
+                }
+                Item::InterfaceDecl(i) => {
+                    decls.insert(i.name.clone(), i.exported);
+                }
+                _ => {}
+            }
+        }
+        self.exports.insert(canon.clone(), decls);
+
+        // Recursively load imports first and validate strict `export` visibility
+        for item in &program.items {
+            if let Item::Import(imp) = item {
+                let target_path = Self::resolve_module_path(&canon, &imp.path)?;
+                self.load(&target_path)?;
+                let target_decls = self
+                    .exports
+                    .get(&target_path)
+                    .expect("loaded module exports registered");
+                for name in &imp.names {
+                    match target_decls.get(name) {
+                        Some(true) => {}
+                        Some(false) => {
+                            return Err(format!(
+                                "Module error at {}:{}: symbol `{name}` in `{}` is private (add `export` to import it)",
+                                imp.span.line, imp.span.col, imp.path
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "Module error at {}:{}: module `{}` does not export `{name}`",
+                                imp.span.line, imp.span.col, imp.path
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Append non-import items in dependency-first order
+        for item in program.items {
+            if !matches!(item, Item::Import(_)) {
+                self.merged_items.push(item);
+            }
+        }
+
+        self.visiting.remove(&canon);
+        self.loaded.insert(canon);
+        Ok(())
+    }
+}
+
+fn load_and_check(path: &Path) -> Program {
+    let mut loader = ModuleLoader::new();
+    if let Err(err) = loader.load(path) {
+        eprintln!("{}", err);
+        process::exit(1);
+    }
+    let program = Program {
+        items: loader.merged_items,
     };
     if let Err(errors) = check(&program) {
         for err in errors {
@@ -106,8 +255,8 @@ fn compile_to_ast_and_check(src: &str) -> nami_parser::ast::Program {
     program
 }
 
-fn compile_to_c(src: &str) -> String {
-    let program = compile_to_ast_and_check(src);
+fn compile_to_c(path: &Path) -> String {
+    let program = load_and_check(path);
     match emit_c(&program) {
         Ok(c) => c,
         Err(err) => {

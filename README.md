@@ -29,6 +29,7 @@ cargo run -q -p nami_cli -- run examples/dynamic_arrays.nm
 cargo run -q -p nami_cli -- run examples/arc_strings.nm
 cargo run -q -p nami_cli -- run examples/propagation_and_chaining.nm
 cargo run -q -p nami_cli -- run examples/interfaces.nm
+cargo run -q -p nami_cli -- run examples/modules/main.nm
 
 # Run the compiler test suite
 cargo test --workspace
@@ -47,3 +48,4 @@ Full documentation lives in [`docs/`](docs/README.md):
 7. [Type Conversions](docs/07-type-conversions.md)
 8. [Compiler Architecture & Roadmap](docs/08-architecture-and-roadmap.md)
 9. [Benchmarks](docs/09-benchmarks.md)
+10. [Modules (`import` / `export`)](docs/10-modules.md)

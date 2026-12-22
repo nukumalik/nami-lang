@@ -15,6 +15,7 @@ This documentation accurately reflects the current **v0.1 compiler** in this rep
 7. [Type Conversions](07-type-conversions.md) — explicit `toInt`, `toFloat`, `toString`, and `toBool`
 8. [Compiler Architecture & Roadmap](08-architecture-and-roadmap.md) — crate pipeline, C11 lowering, current limitations, and planned milestones
 9. [Benchmarks](09-benchmarks.md) — head-to-head results vs C (GCC `-O2`), Rust, Node.js v24, and Python 3.14
+10. [Modules (`import` / `export`)](10-modules.md) — multi-file modules, strict exports, cycle detection, and optional `main.nm` convention
 
 ## Identity Summary
 

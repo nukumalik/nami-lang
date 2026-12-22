@@ -1,0 +1,8 @@
+export type User = {
+  id!: int
+  name: string
+}
+
+export function User.greet(self): string {
+  return `Hello from module, ${self.name}!`
+}

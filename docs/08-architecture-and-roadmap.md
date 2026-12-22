@@ -40,9 +40,8 @@ cc -O2 -std=c11 → native binary
   - Heap strings from `nami_format`, `toString`, `string + string`, and `arr.join(sep)` start at `rc = 1`, are retained on copy, moved on `return localStr`, safely released on reassignment, and automatically released at scope exit (including per-iteration inside loops and on `break`/`continue`).
   - Compile with `-DNAMI_ARC_DEBUG` to report `ARC_LIVE=<n>` on `stderr` at program exit (verified `ARC_LIVE=0` in tests).
 
-## Current Limitations (v0.1)
+## Current Limitations (v0.1/v0.2)
 
-- Single-file compilation (no `import`/`export` module system yet).
 - Closures/lambdas (`x => expr`), maps, and generics `<T>` are not yet implemented.
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
 - `switch` currently targets discriminated unions with `bool` or `string` literal tags.

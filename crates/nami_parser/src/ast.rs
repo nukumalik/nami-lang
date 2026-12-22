@@ -6,7 +6,15 @@ pub struct Program {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ImportDecl {
+    pub names: Vec<String>,
+    pub path: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    Import(ImportDecl),
     Function(FunctionDecl),
     TypeDecl(TypeDecl),
     UnionDecl(UnionDecl),
@@ -15,6 +23,7 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InterfaceDecl {
+    pub exported: bool,
     pub name: String,
     pub fields: Vec<(String, TypeExpr)>,
     pub methods: Vec<InterfaceMethod>,
@@ -37,6 +46,7 @@ pub enum TagValue {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnionDecl {
+    pub exported: bool,
     pub name: String,
     pub variants: Vec<UnionVariant>,
     pub span: Span,
@@ -61,6 +71,7 @@ pub struct SwitchArm {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
+    pub exported: bool,
     pub name: String,
     pub fields: Vec<StructField>,
     pub span: Span,
@@ -77,6 +88,7 @@ pub struct StructField {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDecl {
+    pub exported: bool,
     pub receiver: Option<TypeExpr>,
     pub name: String,
     pub params: Vec<Param>,
