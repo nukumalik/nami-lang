@@ -50,11 +50,10 @@ cc -O2 -std=c11 → native binary
 ## Roadmap
 
 - **v0.2:**
-  - Extend compile-time ARC to structs containing heap fields and cycle handling
-  - String methods (`trim`, `split`, `toUpper`, `toLower`, `includes`, `replace`)
+  - Extend compile-time ARC to structs containing heap fields, inline temporary strings in template interpolation, and cycle handling
   - Fixed-width numeric types (`i32`, `u8`, `f32`)
 - **v0.3:**
-  - Module system (`import`/`export`), minimal standard library (I/O, fs, net, JSON)
+  - Broader standard library (net, JSON)
   - Generics `<T>`
   - Rich Rust-style diagnostic rendering with source snippets and fix hints
 - **v1.0+:**

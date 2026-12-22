@@ -1441,6 +1441,88 @@ impl TypeChecker {
                         return Type::Unknown;
                     }
 
+                    // Built-in string methods
+                    if obj_ty == Type::String
+                        && matches!(
+                            property.as_str(),
+                            "trim"
+                                | "toUpper"
+                                | "toLower"
+                                | "includes"
+                                | "startsWith"
+                                | "endsWith"
+                                | "replace"
+                                | "split"
+                        )
+                    {
+                        match property.as_str() {
+                            "trim" | "toUpper" | "toLower" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "string `{property}` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::String;
+                            }
+                            "includes" | "startsWith" | "endsWith" | "split" => {
+                                if args.len() != 1 {
+                                    self.error(
+                                        format!(
+                                            "string `{property}` expects 1 argument, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                } else {
+                                    let actual =
+                                        self.check_expr_with_expected(&args[0], Some(&Type::String));
+                                    if !is_assignable(&actual, &Type::String) {
+                                        self.error(
+                                            format!(
+                                                "string `{property}` argument must be `string`, found `{actual}`"
+                                            ),
+                                            args[0].span,
+                                        );
+                                    }
+                                }
+                                return match property.as_str() {
+                                    "split" => Type::Array(Box::new(Type::String)),
+                                    _ => Type::Bool,
+                                };
+                            }
+                            "replace" => {
+                                if args.len() != 2 {
+                                    self.error(
+                                        format!(
+                                            "string `replace` expects 2 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                } else {
+                                    for arg in args {
+                                        let actual = self
+                                            .check_expr_with_expected(arg, Some(&Type::String));
+                                        if !is_assignable(&actual, &Type::String) {
+                                            self.error(
+                                                format!(
+                                                    "string `replace` arguments must be `string`, found `{actual}`"
+                                                ),
+                                                arg.span,
+                                            );
+                                        }
+                                    }
+                                }
+                                return Type::String;
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+
                     // Built-in dynamic array methods
                     if let Type::Array(elem_ty) = &obj_ty
                         && matches!(
@@ -2968,5 +3050,33 @@ function main(): void {
 "#;
         let errs = check_src(bad_filter).unwrap_err();
         assert!(errs[0].message.contains("must return `bool`"));
+    }
+
+    #[test]
+    fn checks_string_methods() {
+        let ok = r#"
+function main(): void {
+  const s = "  Hello, Nami!  "
+  const t = s.trim()
+  const u = t.toUpper()
+  const l = t.toLower()
+  const has = t.includes("Nami")
+  const sw = t.startsWith("Hello")
+  const ew = t.endsWith("!")
+  const rep = t.replace("Nami", "World")
+  const parts = t.split(", ")
+  println(`${u} ${l} ${has} ${sw} ${ew} ${rep} ${parts.length}`)
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        let bad = r#"
+function main(): void {
+  const s = "hi"
+  const b = s.includes(123)
+  println(b)
+}
+"#;
+        assert!(check_src(bad).is_err());
     }
 }

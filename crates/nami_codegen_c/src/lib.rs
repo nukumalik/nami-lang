@@ -263,6 +263,7 @@ impl CGenerator {
             }
         }
 
+        writeln!(self.out, "#include <ctype.h>").unwrap();
         writeln!(self.out, "#include <errno.h>").unwrap();
         writeln!(self.out, "#include <inttypes.h>").unwrap();
         writeln!(self.out, "#include <math.h>").unwrap();
@@ -366,6 +367,7 @@ impl CGenerator {
         let mut uses_read_file = false;
         let mut uses_write_file = false;
         let mut uses_args = false;
+        let mut uses_split = false;
         for item in &program.items {
             if let Item::Function(func) = item {
                 let s = format!("{:?}", func.body);
@@ -377,6 +379,9 @@ impl CGenerator {
                 }
                 if s.contains("\"args\"") {
                     uses_args = true;
+                }
+                if s.contains("\"split\"") {
+                    uses_split = true;
                 }
             }
         }
@@ -406,7 +411,7 @@ impl CGenerator {
                 ));
             }
         }
-        if uses_args {
+        if uses_args || uses_split {
             let a_ty = Type::Array(Box::new(Type::String));
             let a_name = c_type_name(&a_ty)?;
             if array_types.insert(a_name.clone()) {
@@ -621,6 +626,48 @@ impl CGenerator {
             writeln!(
                 self.out,
                 "static inline nami_arr_string_t args(void) {{ nami_arr_string_t out = (nami_arr_string_t){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; for (int i = 0; i < nami_argc; i++) {{ nami_arr_string_t_push(&out, nami_str_lit(nami_argv[i])); }} return out; }}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            self.out,
+            "static inline nami_str_t nami_str_trim(nami_str_t s) {{ const char* start = s.ptr; while (*start && isspace((unsigned char)*start)) start++; const char* end = start + strlen(start); while (end > start && isspace((unsigned char)end[-1])) end--; size_t len = (size_t)(end - start); char* buf = NULL; nami_str_t res = nami_str_alloc(len + 1, &buf); if (!buf) return res; memcpy(buf, start, len); buf[len] = '\\0'; return res; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline nami_str_t nami_str_toUpper(nami_str_t s) {{ size_t len = strlen(s.ptr); char* buf = NULL; nami_str_t res = nami_str_alloc(len + 1, &buf); if (!buf) return res; for (size_t i = 0; i < len; i++) buf[i] = (char)toupper((unsigned char)s.ptr[i]); buf[len] = '\\0'; return res; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline nami_str_t nami_str_toLower(nami_str_t s) {{ size_t len = strlen(s.ptr); char* buf = NULL; nami_str_t res = nami_str_alloc(len + 1, &buf); if (!buf) return res; for (size_t i = 0; i < len; i++) buf[i] = (char)tolower((unsigned char)s.ptr[i]); buf[len] = '\\0'; return res; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool nami_str_includes(nami_str_t s, nami_str_t sub) {{ return strstr(s.ptr, sub.ptr) != NULL; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool nami_str_startsWith(nami_str_t s, nami_str_t pre) {{ size_t plen = strlen(pre.ptr); return strncmp(s.ptr, pre.ptr, plen) == 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool nami_str_endsWith(nami_str_t s, nami_str_t suf) {{ size_t slen = strlen(s.ptr); size_t xlen = strlen(suf.ptr); if (xlen > slen) return false; return strcmp(s.ptr + slen - xlen, suf.ptr) == 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline nami_str_t nami_str_replace(nami_str_t s, nami_str_t from, nami_str_t to) {{ size_t flen = strlen(from.ptr); if (flen == 0) return nami_str_retain(s); size_t tlen = strlen(to.ptr); size_t count = 0; const char* p = s.ptr; while ((p = strstr(p, from.ptr)) != NULL) {{ count++; p += flen; }} size_t total = strlen(s.ptr) + count * tlen - count * flen + 1; char* buf = NULL; nami_str_t res = nami_str_alloc(total, &buf); if (!buf) return res; char* out = buf; p = s.ptr; const char* hit; while ((hit = strstr(p, from.ptr)) != NULL) {{ size_t n = (size_t)(hit - p); memcpy(out, p, n); out += n; memcpy(out, to.ptr, tlen); out += tlen; p = hit + flen; }} strcpy(out, p); return res; }}"
+        )
+        .unwrap();
+        if uses_split {
+            writeln!(
+                self.out,
+                "static inline nami_arr_string_t nami_str_split(nami_str_t s, nami_str_t sep) {{ nami_arr_string_t out = (nami_arr_string_t){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; size_t slen = strlen(sep.ptr); if (slen == 0) {{ nami_arr_string_t_push(&out, s); return out; }} const char* p = s.ptr; const char* hit; while ((hit = strstr(p, sep.ptr)) != NULL) {{ size_t n = (size_t)(hit - p); char* buf = NULL; nami_str_t part = nami_str_alloc(n + 1, &buf); if (buf) {{ memcpy(buf, p, n); buf[n] = '\\0'; }} nami_arr_string_t_push(&out, part); nami_str_release(part); p = hit + slen; }} size_t n = strlen(p); char* buf = NULL; nami_str_t part = nami_str_alloc(n + 1, &buf); if (buf) {{ memcpy(buf, p, n); buf[n] = '\\0'; }} nami_arr_string_t_push(&out, part); nami_str_release(part); return out; }}"
             )
             .unwrap();
         }
@@ -1138,7 +1185,7 @@ impl CGenerator {
                             if unwrapped_ty == Type::String {
                                 self.track_arc_var(name.clone());
                             }
-                            if *mutable && matches!(unwrapped_ty, Type::Array(_)) {
+                            if matches!(unwrapped_ty, Type::Array(_)) {
                                 let arr_c = c_type_name(&unwrapped_ty)?;
                                 self.track_arr_arc_var(name.clone(), arr_c);
                             }
@@ -1155,7 +1202,7 @@ impl CGenerator {
                             if final_ty == Type::String {
                                 self.track_arc_var(name.clone());
                             }
-                            if *mutable && matches!(final_ty, Type::Array(_)) {
+                            if matches!(final_ty, Type::Array(_)) {
                                 let arr_c = c_type_name(&final_ty)?;
                                 self.track_arr_arc_var(name.clone(), arr_c);
                             }
@@ -1176,7 +1223,7 @@ impl CGenerator {
                         if final_ty == Type::String {
                             self.track_arc_var(name.clone());
                         }
-                        if *mutable && matches!(final_ty, Type::Array(_)) {
+                        if matches!(final_ty, Type::Array(_)) {
                             let arr_c = c_type_name(&final_ty)?;
                             self.track_arr_arc_var(name.clone(), arr_c);
                         }
@@ -2009,6 +2056,36 @@ impl CGenerator {
                             rendered.join(", ")
                         ));
                     }
+                    if obj_ty == Type::String
+                        && matches!(
+                            property.as_str(),
+                            "trim"
+                                | "toUpper"
+                                | "toLower"
+                                | "includes"
+                                | "startsWith"
+                                | "endsWith"
+                                | "replace"
+                                | "split"
+                        )
+                    {
+                        let obj_c = self.emit_expr(object)?;
+                        return match property.as_str() {
+                            "trim" | "toUpper" | "toLower" => {
+                                Ok(format!("nami_str_{property}({obj_c})"))
+                            }
+                            "includes" | "startsWith" | "endsWith" | "split" => {
+                                let a0 = self.emit_expr(&args[0])?;
+                                Ok(format!("nami_str_{property}({obj_c}, {a0})"))
+                            }
+                            "replace" => {
+                                let a0 = self.emit_expr(&args[0])?;
+                                let a1 = self.emit_expr(&args[1])?;
+                                Ok(format!("nami_str_replace({obj_c}, {a0}, {a1})"))
+                            }
+                            _ => unreachable!(),
+                        };
+                    }
                     if matches!(obj_ty, Type::Array(_))
                         && matches!(
                             property.as_str(),
@@ -2288,6 +2365,14 @@ impl CGenerator {
                             .find(|m| m.name == *property)
                             .map(|m| m.return_type.clone())
                             .unwrap_or(Type::Unknown);
+                    }
+                    if obj_ty == Type::String {
+                        match property.as_str() {
+                            "trim" | "toUpper" | "toLower" | "replace" => return Type::String,
+                            "includes" | "startsWith" | "endsWith" => return Type::Bool,
+                            "split" => return Type::Array(Box::new(Type::String)),
+                            _ => {}
+                        }
                     }
                     if let Type::Array(ref elem_ty) = obj_ty {
                         match property.as_str() {
@@ -2814,7 +2899,7 @@ fn c_mangle_part(ty: &Type) -> Result<String, CodegenError> {
 
 fn format_var_decl(mutable: bool, ty: &Type, name: &str) -> Result<String, CodegenError> {
     let base = c_type_name(ty)?;
-    if mutable {
+    if mutable || matches!(ty, Type::Array(_)) {
         Ok(format!("{base} {name}"))
     } else {
         Ok(format!("const {base} {name}"))

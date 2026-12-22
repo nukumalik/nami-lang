@@ -1,0 +1,24 @@
+function main(): void {
+  const raw = "  Hello, Nami Language!  "
+  const clean = raw.trim()
+  const upper = clean.toUpper()
+  const lower = clean.toLower()
+
+  println(`trim: [${clean}]`)
+  println(`upper: ${upper}`)
+  println(`lower: ${lower}`)
+  println(`includes(Nami): ${clean.includes("Nami")}`)
+  println(`startsWith(Hello): ${clean.startsWith("Hello")}`)
+  println(`endsWith(!): ${clean.endsWith("!")}`)
+
+  const replaced = clean.replace("Nami", "Rust-safe TS")
+  println(`replace: ${replaced}`)
+
+  const csv = "nami,rust,typescript,go"
+  const parts = csv.split(",")
+  println(`split count: ${parts.length}`)
+  for (const p of parts) {
+    const up = p.toUpper()
+    println(`- ${up}`)
+  }
+}

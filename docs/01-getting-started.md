@@ -85,3 +85,4 @@ Hello, John Doe!
 | `examples/modules/main.nm` | Multi-file `import`/`export` (optional `.nm` extension), strict exports |
 | `examples/arrows.nm` | Arrow functions (`x => expr`), outer capture, `map`, `filter`, `find`, `forEach` |
 | `examples/cli_io.nm` | Minimal stdlib: `args`, `writeFile`, `readFile`, diverging `exit(1)` narrowing |
+| `examples/strings.nm` | Built-in string methods (`trim`, `toUpper`, `toLower`, `includes`, `startsWith`, `endsWith`, `replace`, `split`) |

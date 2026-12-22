@@ -91,6 +91,26 @@ Interpolated expressions must be `int`, `float`, `bool`, or `string` (nullable t
 
 Supported escapes in strings and template literals: `\n`, `\t`, `\r`, `\"`, `` \` ``, `\$`, `\\`.
 
+### Built-in String Methods
+
+| Method | Return Type | Notes |
+|---|---|---|
+| `s.trim()` | `string` | Trims leading and trailing ASCII whitespace (`isspace`) |
+| `s.toUpper()` | `string` | Converts ASCII letters to uppercase |
+| `s.toLower()` | `string` | Converts ASCII letters to lowercase |
+| `s.includes(sub)` | `bool` | Returns `true` if `sub` occurs in `s` |
+| `s.startsWith(pre)` | `bool` | Returns `true` if `s` starts with `pre` |
+| `s.endsWith(suf)` | `bool` | Returns `true` if `s` ends with `suf` |
+| `s.replace(from, to)` | `string` | Replaces all occurrences of `from` with `to` (empty `from` returns retained copy) |
+| `s.split(sep)` | `string[]` | Splits `s` by `sep` into a heap-allocated `string[]` |
+
+```typescript
+const clean = "  Hello, Nami!  ".trim()
+const parts = "a,b,c".split(",")
+```
+
+> **ARC note:** Bind returned heap strings to a local variable (`const up = p.toUpper()`) before interpolating them inside `` `...${up}...` `` so scope-based ARC frees them automatically.
+
 ## Operators & Precedence
 
 From lowest to highest precedence:
