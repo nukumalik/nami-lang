@@ -108,6 +108,25 @@ impl CGenerator {
             .insert("toInt".to_string(), Type::Nullable(Box::new(Type::Int)));
         self.fn_returns.insert("Error".to_string(), Type::Error);
         self.fn_returns.insert("println".to_string(), Type::Void);
+        self.fn_returns.insert(
+            "readFile".to_string(),
+            Type::Tuple(vec![
+                Type::String,
+                Type::Nullable(Box::new(Type::Error)),
+            ]),
+        );
+        self.fn_returns.insert(
+            "writeFile".to_string(),
+            Type::Tuple(vec![
+                Type::Bool,
+                Type::Nullable(Box::new(Type::Error)),
+            ]),
+        );
+        self.fn_returns.insert(
+            "args".to_string(),
+            Type::Array(Box::new(Type::String)),
+        );
+        self.fn_returns.insert("exit".to_string(), Type::Void);
 
         let mut tuple_types: BTreeSet<String> = BTreeSet::new();
         let mut tuple_defs: Vec<(String, Vec<Type>)> = Vec::new();
@@ -310,6 +329,8 @@ impl CGenerator {
         writeln!(self.out).unwrap();
 
         // Core runtime types (stack value types)
+        writeln!(self.out, "static int nami_argc = 0;").unwrap();
+        writeln!(self.out, "static char** nami_argv = NULL;").unwrap();
         writeln!(
             self.out,
             "typedef struct {{ nami_str_t message; }} nami_error_t;"
@@ -341,6 +362,59 @@ impl CGenerator {
         )
         .unwrap();
 
+        // Emit `nami_arr_string_t` / tuple types needed by stdlib builtins if referenced
+        let mut uses_read_file = false;
+        let mut uses_write_file = false;
+        let mut uses_args = false;
+        for item in &program.items {
+            if let Item::Function(func) = item {
+                let s = format!("{:?}", func.body);
+                if s.contains("\"readFile\"") {
+                    uses_read_file = true;
+                }
+                if s.contains("\"writeFile\"") {
+                    uses_write_file = true;
+                }
+                if s.contains("\"args\"") {
+                    uses_args = true;
+                }
+            }
+        }
+        if uses_read_file {
+            let t_ty = Type::Tuple(vec![
+                Type::String,
+                Type::Nullable(Box::new(Type::Error)),
+            ]);
+            let t_name = c_type_name(&t_ty)?;
+            if tuple_types.insert(t_name.clone()) {
+                tuple_defs.push((
+                    t_name,
+                    vec![Type::String, Type::Nullable(Box::new(Type::Error))],
+                ));
+            }
+        }
+        if uses_write_file {
+            let t_ty = Type::Tuple(vec![
+                Type::Bool,
+                Type::Nullable(Box::new(Type::Error)),
+            ]);
+            let t_name = c_type_name(&t_ty)?;
+            if tuple_types.insert(t_name.clone()) {
+                tuple_defs.push((
+                    t_name,
+                    vec![Type::Bool, Type::Nullable(Box::new(Type::Error))],
+                ));
+            }
+        }
+        if uses_args {
+            let a_ty = Type::Array(Box::new(Type::String));
+            let a_name = c_type_name(&a_ty)?;
+            if array_types.insert(a_name.clone()) {
+                array_defs.push((a_name, Type::String));
+            }
+        }
+
+        // Emit tuple definitions
         for (name, elems) in &tuple_defs {
             let fields: Result<Vec<String>, CodegenError> = elems
                 .iter()
@@ -527,6 +601,34 @@ impl CGenerator {
         writeln!(self.out, "    va_end(args_copy);").unwrap();
         writeln!(self.out, "    return res;").unwrap();
         writeln!(self.out, "}}").unwrap();
+        writeln!(self.out).unwrap();
+
+        if uses_read_file {
+            writeln!(
+                self.out,
+                "static inline nami_tuple_string_opt_error_t readFile(nami_str_t path) {{ FILE* f = fopen(path.ptr, \"rb\"); if (!f) {{ return (nami_tuple_string_opt_error_t){{ .v0 = nami_str_lit(\"\"), .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"failed to open file\") }} }} }}; }} fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET); if (sz < 0) {{ fclose(f); return (nami_tuple_string_opt_error_t){{ .v0 = nami_str_lit(\"\"), .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"failed to stat file\") }} }} }}; }} char* buf = NULL; nami_str_t content = nami_str_alloc((size_t)sz + 1, &buf); if (!buf) {{ fclose(f); return (nami_tuple_string_opt_error_t){{ .v0 = nami_str_lit(\"\"), .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"out of memory\") }} }} }}; }} size_t nread = fread(buf, 1, (size_t)sz, f); buf[nread] = '\\0'; fclose(f); return (nami_tuple_string_opt_error_t){{ .v0 = content, .v1 = (nami_opt_error_t){{ .has_value = false }} }}; }}"
+            )
+            .unwrap();
+        }
+        if uses_write_file {
+            writeln!(
+                self.out,
+                "static inline nami_tuple_bool_opt_error_t writeFile(nami_str_t path, nami_str_t content) {{ FILE* f = fopen(path.ptr, \"wb\"); if (!f) {{ return (nami_tuple_bool_opt_error_t){{ .v0 = false, .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"failed to write file\") }} }} }}; }} size_t len = strlen(content.ptr); size_t nw = fwrite(content.ptr, 1, len, f); fclose(f); if (nw != len) {{ return (nami_tuple_bool_opt_error_t){{ .v0 = false, .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"incomplete write\") }} }} }}; }} return (nami_tuple_bool_opt_error_t){{ .v0 = true, .v1 = (nami_opt_error_t){{ .has_value = false }} }}; }}"
+            )
+            .unwrap();
+        }
+        if uses_args {
+            writeln!(
+                self.out,
+                "static inline nami_arr_string_t args(void) {{ nami_arr_string_t out = (nami_arr_string_t){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; for (int i = 0; i < nami_argc; i++) {{ nami_arr_string_t_push(&out, nami_str_lit(nami_argv[i])); }} return out; }}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            self.out,
+            "static inline void nami_exit(int64_t code) {{ exit((int)code); }}"
+        )
+        .unwrap();
         writeln!(self.out).unwrap();
 
         // Forward declarations for non-main user functions
@@ -899,7 +1001,9 @@ impl CGenerator {
         self.narrowed_non_null.clear();
 
         if self.in_main {
-            writeln!(self.out, "int main(void) {{").unwrap();
+            writeln!(self.out, "int main(int _nami_argc, char** _nami_argv) {{").unwrap();
+            writeln!(self.out, "    nami_argc = _nami_argc;").unwrap();
+            writeln!(self.out, "    nami_argv = _nami_argv;").unwrap();
         } else {
             let sig = self.format_fn_signature(func)?;
             writeln!(self.out, "{sig} {{").unwrap();
@@ -1098,6 +1202,9 @@ impl CGenerator {
                             let decl = format_var_decl(*mutable, &elem_ty, name)?;
                             self.write_indent();
                             writeln!(self.out, "{decl} = {tmp}.v{idx};").unwrap();
+                            if elem_ty == Type::String {
+                                self.track_arc_var(name.clone());
+                            }
                             self.define(name.clone(), elem_ty);
                         }
                     }
@@ -1984,6 +2091,10 @@ impl CGenerator {
                         message: "only direct function calls are supported".to_string(),
                     });
                 };
+                if name == "exit" && args.len() == 1 {
+                    let code_c = self.emit_expr(&args[0])?;
+                    return Ok(format!("nami_exit({code_c})"));
+                }
                 if name == "Error" && args.len() == 1 {
                     let msg = self.emit_expr(&args[0])?;
                     return Ok(format!("(nami_error_t){{ .message = {msg} }}"));
@@ -2753,7 +2864,7 @@ function main(): void {
         check(&program).unwrap();
         let c = emit_c(&program).unwrap();
         assert!(c.contains("int64_t add(int64_t a, int64_t b);"));
-        assert!(c.contains("int main(void) {"));
+        assert!(c.contains("int main(int _nami_argc, char** _nami_argv) {"));
         assert!(c.contains("const int64_t sum = add(INT64_C(10), INT64_C(32));"));
         assert!(c.contains("printf(\"%\" PRId64 \"\\n\", sum);"));
         assert!(c.contains("return 0;"));

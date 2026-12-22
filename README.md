@@ -31,6 +31,7 @@ cargo run -q -p nami_cli -- run examples/propagation_and_chaining.nm
 cargo run -q -p nami_cli -- run examples/interfaces.nm
 cargo run -q -p nami_cli -- run examples/modules/main.nm
 cargo run -q -p nami_cli -- run examples/arrows.nm
+cargo run -q -p nami_cli -- run examples/cli_io.nm
 
 # Run the compiler test suite
 cargo test --workspace
@@ -50,3 +51,4 @@ Full documentation lives in [`docs/`](docs/README.md):
 8. [Compiler Architecture & Roadmap](docs/08-architecture-and-roadmap.md)
 9. [Benchmarks](docs/09-benchmarks.md)
 10. [Modules (`import` / `export`)](docs/10-modules.md)
+11. [Standard Library (CLI & File I/O)](docs/11-stdlib.md)

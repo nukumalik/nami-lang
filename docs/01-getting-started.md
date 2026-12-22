@@ -84,3 +84,4 @@ Hello, John Doe!
 | `examples/interfaces.nm` | Structural `interface` (fields + methods), polymorphism, heterogeneous `Named[]` |
 | `examples/modules/main.nm` | Multi-file `import`/`export` (optional `.nm` extension), strict exports |
 | `examples/arrows.nm` | Arrow functions (`x => expr`), outer capture, `map`, `filter`, `find`, `forEach` |
+| `examples/cli_io.nm` | Minimal stdlib: `args`, `writeFile`, `readFile`, diverging `exit(1)` narrowing |

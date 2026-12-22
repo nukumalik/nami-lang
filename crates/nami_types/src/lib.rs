@@ -208,6 +208,40 @@ impl TypeChecker {
                 return_type: Type::Error,
             },
         );
+        functions.insert(
+            "readFile".to_string(),
+            FnSig {
+                params: vec![Type::String],
+                return_type: Type::Tuple(vec![
+                    Type::String,
+                    Type::Nullable(Box::new(Type::Error)),
+                ]),
+            },
+        );
+        functions.insert(
+            "writeFile".to_string(),
+            FnSig {
+                params: vec![Type::String, Type::String],
+                return_type: Type::Tuple(vec![
+                    Type::Bool,
+                    Type::Nullable(Box::new(Type::Error)),
+                ]),
+            },
+        );
+        functions.insert(
+            "args".to_string(),
+            FnSig {
+                params: vec![],
+                return_type: Type::Array(Box::new(Type::String)),
+            },
+        );
+        functions.insert(
+            "exit".to_string(),
+            FnSig {
+                params: vec![Type::Int],
+                return_type: Type::Void,
+            },
+        );
 
         Self {
             structs: HashMap::new(),
@@ -2296,6 +2330,11 @@ pub fn block_always_exits(block: &Block) -> bool {
 pub fn stmt_always_exits(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+        Stmt::Expr(expr) => matches!(
+            &expr.kind,
+            ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident(n) if n == "exit")
+        ),
         Stmt::If {
             then_block,
             else_branch: Some(ElseBranch::Block(else_block)),

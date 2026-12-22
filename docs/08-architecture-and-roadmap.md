@@ -51,7 +51,7 @@ cc -O2 -std=c11 → native binary
 
 - **v0.2:**
   - Extend compile-time ARC to structs containing heap fields and cycle handling
-  - Minimal standard library (`readFile`, `writeFile`, `args`, `exit`)
+  - String methods (`trim`, `split`, `toUpper`, `toLower`, `includes`, `replace`)
   - Fixed-width numeric types (`i32`, `u8`, `f32`)
 - **v0.3:**
   - Module system (`import`/`export`), minimal standard library (I/O, fs, net, JSON)
