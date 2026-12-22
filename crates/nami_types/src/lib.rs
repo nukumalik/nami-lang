@@ -1423,8 +1423,73 @@ impl TypeChecker {
                                 | "unshift"
                                 | "reverse"
                                 | "join"
+                                | "map"
+                                | "filter"
+                                | "find"
+                                | "forEach"
                         )
                     {
+                        if matches!(property.as_str(), "map" | "filter" | "find" | "forEach") {
+                            if args.len() != 1 {
+                                self.error(
+                                    format!(
+                                        "array `{property}` expects 1 arrow function argument, found {}",
+                                        args.len()
+                                    ),
+                                    expr.span,
+                                );
+                                return Type::Unknown;
+                            }
+                            let ExprKind::Arrow { param, body } = &args[0].kind else {
+                                self.error(
+                                    format!(
+                                        "array `{property}` expects an arrow function (e.g. `x => ...`)"
+                                    ),
+                                    args[0].span,
+                                );
+                                return Type::Unknown;
+                            };
+                            self.push_scope();
+                            self.define(
+                                param.clone(),
+                                Binding {
+                                    ty: (**elem_ty).clone(),
+                                    mutable: false,
+                                    guarded_by_err: None,
+                                    narrowed_non_null: false,
+                                },
+                            );
+                            let body_ty = self.check_expr(body);
+                            self.pop_scope();
+
+                            return match property.as_str() {
+                                "map" => Type::Array(Box::new(body_ty)),
+                                "filter" => {
+                                    if body_ty != Type::Bool && body_ty != Type::Unknown {
+                                        self.error(
+                                            format!(
+                                                "array `filter` predicate must return `bool`, found `{body_ty}`"
+                                            ),
+                                            body.span,
+                                        );
+                                    }
+                                    Type::Array(elem_ty.clone())
+                                }
+                                "find" => {
+                                    if body_ty != Type::Bool && body_ty != Type::Unknown {
+                                        self.error(
+                                            format!(
+                                                "array `find` predicate must return `bool`, found `{body_ty}`"
+                                            ),
+                                            body.span,
+                                        );
+                                    }
+                                    Type::Nullable(elem_ty.clone())
+                                }
+                                "forEach" => Type::Void,
+                                _ => unreachable!(),
+                            };
+                        }
                         let is_mutating = matches!(
                             property.as_str(),
                             "push" | "pop" | "clear" | "shift" | "unshift" | "reverse"
@@ -1861,6 +1926,14 @@ impl TypeChecker {
                     }
                 }
             }
+            ExprKind::Arrow { .. } => {
+                self.error(
+                    "arrow functions are currently supported as arguments to `map`, `filter`, `find`, and `forEach`"
+                        .to_string(),
+                    expr.span,
+                );
+                Type::Unknown
+            }
             ExprKind::Index { object, index } => {
                 let obj_ty = self.check_expr(object);
                 let idx_ty = self.check_expr(index);
@@ -2181,7 +2254,8 @@ fn expr_mutates_self(
         }
         ExprKind::Member { object, .. }
         | ExprKind::OptionalMember { object, .. }
-        | ExprKind::Try { expr: object } => expr_mutates_self(object, recv_key, mutating),
+        | ExprKind::Try { expr: object }
+        | ExprKind::Arrow { body: object, .. } => expr_mutates_self(object, recv_key, mutating),
         ExprKind::Tuple(elems) => elems.iter().any(|e| expr_mutates_self(e, recv_key, mutating)),
         ExprKind::ObjectLit(entries) => entries
             .iter()
@@ -2828,5 +2902,32 @@ function main(): void {
 "#;
         let errs = check_src(missing_method).unwrap_err();
         assert!(errs[0].message.contains("missing method `greet`"));
+    }
+
+    #[test]
+    fn checks_higher_order_array_methods_with_arrow_functions() {
+        let ok = r#"
+function main(): void {
+  const nums: int[] = [1, 2, 3, 4]
+  const factor = 10
+  const scaled = nums.map(x => x * factor)
+  const big = scaled.filter(n => n > 20)
+  const first = big.find(n => n == 30) ?? -1
+  const labels = big.map(n => `#${n}`)
+  labels.forEach(s => println(s))
+  println(first)
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        let bad_filter = r#"
+function main(): void {
+  const nums: int[] = [1, 2, 3]
+  const bad = nums.filter(x => x + 1)
+  println(bad.length)
+}
+"#;
+        let errs = check_src(bad_filter).unwrap_err();
+        assert!(errs[0].message.contains("must return `bool`"));
     }
 }

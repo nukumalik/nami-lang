@@ -30,6 +30,7 @@ cargo run -q -p nami_cli -- run examples/arc_strings.nm
 cargo run -q -p nami_cli -- run examples/propagation_and_chaining.nm
 cargo run -q -p nami_cli -- run examples/interfaces.nm
 cargo run -q -p nami_cli -- run examples/modules/main.nm
+cargo run -q -p nami_cli -- run examples/arrows.nm
 
 # Run the compiler test suite
 cargo test --workspace

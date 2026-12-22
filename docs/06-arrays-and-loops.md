@@ -61,6 +61,30 @@ const tags: string[] = ["nami", "rust", "ts"]
 println(tags.join(", ")) // nami, rust, ts
 ```
 
+### Higher-Order Methods & Arrow Functions
+
+Single-parameter expression-body arrow functions (`x => expr` or `(x) => expr`) are supported on `map`, `filter`, `find`, and `forEach`. They automatically infer the element type, capture outer local variables, and compile to **zero-overhead inline C11 loops** (no heap closure allocation or indirect function pointer calls):
+
+| Method | Signature | Return | Notes |
+|---|---|---|---|
+| `arr.map(x => expr)` | `(T) => U` | `U[]` | Supports type transformation (e.g., `int[]` → `string[]`) |
+| `arr.filter(x => cond)` | `(T) => bool` | `T[]` | Keeps elements matching predicate |
+| `arr.find(x => cond)` | `(T) => bool` | `T?` | Returns first match or `null` |
+| `arr.forEach(x => expr)` | `(T) => any` | `void` | Runs expression for each element |
+
+```typescript
+const nums: int[] = [1, 2, 3, 4, 5, 6]
+const factor = 10
+
+const scaled = nums.map(x => x * factor)       // captures `factor`
+const big = scaled.filter((n) => n >= 30)
+const found = big.find(n => n == 40)
+println(`match=${found ?? -1}`)                // 40
+
+const labels = big.map(n => `val:${n}`)        // int[] -> string[] (ARC)
+labels.forEach(s => println(s))
+```
+
 ## Loops
 
 ### `for..of` Loop

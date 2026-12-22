@@ -83,3 +83,4 @@ Hello, John Doe!
 | `examples/propagation_and_chaining.nm` | Error propagation (`?`) for `[T, Error?]` and `T?`, optional chaining (`?.`) |
 | `examples/interfaces.nm` | Structural `interface` (fields + methods), polymorphism, heterogeneous `Named[]` |
 | `examples/modules/main.nm` | Multi-file `import`/`export` (optional `.nm` extension), strict exports |
+| `examples/arrows.nm` | Arrow functions (`x => expr`), outer capture, `map`, `filter`, `find`, `forEach` |

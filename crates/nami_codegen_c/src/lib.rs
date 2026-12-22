@@ -49,6 +49,7 @@ struct CGenerator {
     interfaces: HashMap<String, InterfaceInfo>,
     iface_vtables_emitted: BTreeSet<(String, String)>,
     vtable_buf: String,
+    extra_array_defs: Vec<(String, Type)>,
     fn_returns: HashMap<String, Type>,
     fn_params: HashMap<String, Vec<Type>>,
     method_returns: HashMap<(String, String), Type>,
@@ -75,6 +76,7 @@ impl CGenerator {
             interfaces: HashMap::new(),
             iface_vtables_emitted: BTreeSet::new(),
             vtable_buf: String::new(),
+            extra_array_defs: Vec::new(),
             fn_returns: HashMap::new(),
             fn_params: HashMap::new(),
             method_returns: HashMap::new(),
@@ -415,122 +417,7 @@ impl CGenerator {
             .unwrap();
         }
         for (arr_name, elem_ty) in &array_defs {
-            let elem_c = c_type_name(elem_ty)?;
-            if let Type::Named(n) = elem_ty
-                && !opt_struct_types.contains(n)
-            {
-                writeln!(
-                    self.out,
-                    "typedef struct {{ bool has_value; {n} value; }} nami_opt_{n}_t;"
-                )
-                .unwrap();
-                opt_struct_types.insert(n.clone());
-            }
-            let opt_c = c_type_name(&Type::Nullable(Box::new(elem_ty.clone())))
-                .unwrap_or_else(|_| String::new());
-            writeln!(
-                self.out,
-                "typedef struct {{ {elem_c}* data; int64_t length; int64_t cap; bool heap; }} {arr_name};"
-            )
-            .unwrap();
-            writeln!(
-                self.out,
-                "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if (i < 0 || i >= a.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }} return a.data[i]; }}"
-            )
-            .unwrap();
-            let push_assign = if *elem_ty == Type::String {
-                "a->data[a->length++] = nami_str_retain(val);"
-            } else {
-                "a->data[a->length++] = val;"
-            };
-            let unshift_assign = if *elem_ty == Type::String {
-                "a->data[0] = nami_str_retain(val); a->length++;"
-            } else {
-                "a->data[0] = val; a->length++;"
-            };
-            let release_all = if *elem_ty == Type::String {
-                "for (int64_t i = 0; i < a->length; i++) { nami_str_release(a->data[i]); } "
-            } else {
-                ""
-            };
-            writeln!(
-                self.out,
-                "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} {push_assign} }}"
-            )
-            .unwrap();
-            if !opt_c.is_empty() {
-                writeln!(
-                    self.out,
-                    "static inline {opt_c} {arr_name}_pop({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a->data[--a->length] }}; }}"
-                )
-                .unwrap();
-            }
-            writeln!(
-                self.out,
-                "static inline void {arr_name}_free({arr_name}* a) {{ if (a->heap && a->data) {{ {release_all}free(a->data); a->data = NULL; a->cap = 0; a->heap = false; }} }}"
-            )
-            .unwrap();
-            writeln!(
-                self.out,
-                "static inline bool {arr_name}_isEmpty({arr_name} a) {{ return a.length == 0; }}"
-            )
-            .unwrap();
-            writeln!(
-                self.out,
-                "static inline void {arr_name}_clear({arr_name}* a) {{ {release_all}a->length = 0; }}"
-            )
-            .unwrap();
-            writeln!(
-                self.out,
-                "static inline void {arr_name}_reverse({arr_name}* a) {{ for (int64_t l = 0, r = a->length - 1; l < r; l++, r--) {{ {elem_c} tmp = a->data[l]; a->data[l] = a->data[r]; a->data[r] = tmp; }} }}"
-            )
-            .unwrap();
-            writeln!(
-                self.out,
-                "static inline void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} {unshift_assign} }}"
-            )
-            .unwrap();
-            if !opt_c.is_empty() {
-                writeln!(
-                    self.out,
-                    "static inline {opt_c} {arr_name}_first({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[0] }}; }}"
-                )
-                .unwrap();
-                writeln!(
-                    self.out,
-                    "static inline {opt_c} {arr_name}_last({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[a.length - 1] }}; }}"
-                )
-                .unwrap();
-                writeln!(
-                    self.out,
-                    "static inline {opt_c} {arr_name}_shift({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; {elem_c} first = a->data[0]; a->length--; if (a->length > 0) {{ memmove(a->data, a->data + 1, (size_t)a->length * sizeof({elem_c})); }} return ({opt_c}){{ .has_value = true, .value = first }}; }}"
-                )
-                .unwrap();
-            }
-            if matches!(elem_ty, Type::Int | Type::Float | Type::Bool | Type::String) {
-                let eq_expr = if *elem_ty == Type::String {
-                    "strcmp(a.data[i].ptr, val.ptr) == 0"
-                } else {
-                    "a.data[i] == val"
-                };
-                writeln!(
-                    self.out,
-                    "static inline bool {arr_name}_contains({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return true; }} return false; }}"
-                )
-                .unwrap();
-                writeln!(
-                    self.out,
-                    "static inline nami_opt_int_t {arr_name}_indexOf({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return (nami_opt_int_t){{ .has_value = true, .value = i }}; }} return (nami_opt_int_t){{ .has_value = false }}; }}"
-                )
-                .unwrap();
-            }
-            if *elem_ty == Type::String {
-                writeln!(
-                    self.out,
-                    "static nami_str_t {arr_name}_join({arr_name} a, nami_str_t sep) {{ if (a.length == 0) return nami_str_lit(\"\"); size_t slen = strlen(sep.ptr); size_t total = 1; for (int64_t i = 0; i < a.length; i++) {{ total += strlen(a.data[i].ptr); if (i > 0) total += slen; }} char* buf = NULL; nami_str_t res = nami_str_alloc(total, &buf); if (!buf) return res; char* p = buf; for (int64_t i = 0; i < a.length; i++) {{ if (i > 0 && slen > 0) {{ memcpy(p, sep.ptr, slen); p += slen; }} size_t elen = strlen(a.data[i].ptr); memcpy(p, a.data[i].ptr, elen); p += elen; }} *p = '\\0'; return res; }}"
-                )
-                .unwrap();
-            }
+            self.emit_array_runtime_type(arr_name, elem_ty, &mut opt_struct_types)?;
         }
         writeln!(self.out).unwrap();
 
@@ -660,8 +547,11 @@ impl CGenerator {
         }
 
         // Emit function definitions into a temporary buffer so static interface vtables
-        // discovered during emission can be spliced right before them.
-        let main_out_header = std::mem::take(&mut self.out);
+        // and lazily discovered array types (e.g. from `.map(...)`) can be spliced before them.
+        let array_defs_buf = std::mem::take(&mut self.out);
+        let mut array_defs_seen = array_types;
+        let mut array_defs_extra: Vec<(String, Type)> = Vec::new();
+        let main_out_header = array_defs_buf;
         let mut first_fn = true;
         for item in &program.items {
             let Item::Function(func) = item else {
@@ -675,6 +565,14 @@ impl CGenerator {
         }
         let fn_defs_buf = std::mem::take(&mut self.out);
         self.out = main_out_header;
+        for (arr_name, elem_ty) in &self.extra_array_defs.clone() {
+            if array_defs_seen.insert(arr_name.clone()) {
+                array_defs_extra.push((arr_name.clone(), elem_ty.clone()));
+            }
+        }
+        for (arr_name, elem_ty) in &array_defs_extra {
+            self.emit_array_runtime_type(arr_name, elem_ty, &mut BTreeSet::new())?;
+        }
         if !self.vtable_buf.is_empty() {
             self.out.push_str(&self.vtable_buf);
             writeln!(self.out).unwrap();
@@ -682,6 +580,270 @@ impl CGenerator {
         self.out.push_str(&fn_defs_buf);
 
         Ok(())
+    }
+
+    fn emit_array_runtime_type(
+        &mut self,
+        arr_name: &str,
+        elem_ty: &Type,
+        opt_struct_types: &mut BTreeSet<String>,
+    ) -> Result<(), CodegenError> {
+        let elem_c = c_type_name(elem_ty)?;
+        if let Type::Named(n) = elem_ty
+            && !opt_struct_types.contains(n)
+        {
+            writeln!(
+                self.out,
+                "typedef struct {{ bool has_value; {n} value; }} nami_opt_{n}_t;"
+            )
+            .unwrap();
+            opt_struct_types.insert(n.clone());
+        }
+        let opt_c = c_type_name(&Type::Nullable(Box::new(elem_ty.clone())))
+            .unwrap_or_else(|_| String::new());
+        writeln!(
+            self.out,
+            "typedef struct {{ {elem_c}* data; int64_t length; int64_t cap; bool heap; }} {arr_name};"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if (i < 0 || i >= a.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }} return a.data[i]; }}"
+        )
+        .unwrap();
+        let push_assign = if *elem_ty == Type::String {
+            "a->data[a->length++] = nami_str_retain(val);"
+        } else {
+            "a->data[a->length++] = val;"
+        };
+        let unshift_assign = if *elem_ty == Type::String {
+            "a->data[0] = nami_str_retain(val); a->length++;"
+        } else {
+            "a->data[0] = val; a->length++;"
+        };
+        let release_all = if *elem_ty == Type::String {
+            "for (int64_t i = 0; i < a->length; i++) { nami_str_release(a->data[i]); } "
+        } else {
+            ""
+        };
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} {push_assign} }}"
+        )
+        .unwrap();
+        if !opt_c.is_empty() {
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_pop({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a->data[--a->length] }}; }}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_free({arr_name}* a) {{ if (a->heap && a->data) {{ {release_all}free(a->data); a->data = NULL; a->cap = 0; a->heap = false; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool {arr_name}_isEmpty({arr_name} a) {{ return a.length == 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_clear({arr_name}* a) {{ {release_all}a->length = 0; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_reverse({arr_name}* a) {{ for (int64_t l = 0, r = a->length - 1; l < r; l++, r--) {{ {elem_c} tmp = a->data[l]; a->data[l] = a->data[r]; a->data[r] = tmp; }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} {unshift_assign} }}"
+        )
+        .unwrap();
+        if !opt_c.is_empty() {
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_first({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[0] }}; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_last({arr_name} a) {{ if (a.length == 0) return ({opt_c}){{ .has_value = false }}; return ({opt_c}){{ .has_value = true, .value = a.data[a.length - 1] }}; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline {opt_c} {arr_name}_shift({arr_name}* a) {{ if (a->length == 0) return ({opt_c}){{ .has_value = false }}; {elem_c} first = a->data[0]; a->length--; if (a->length > 0) {{ memmove(a->data, a->data + 1, (size_t)a->length * sizeof({elem_c})); }} return ({opt_c}){{ .has_value = true, .value = first }}; }}"
+            )
+            .unwrap();
+        }
+        if matches!(elem_ty, Type::Int | Type::Float | Type::Bool | Type::String) {
+            let eq_expr = if *elem_ty == Type::String {
+                "strcmp(a.data[i].ptr, val.ptr) == 0"
+            } else {
+                "a.data[i] == val"
+            };
+            writeln!(
+                self.out,
+                "static inline bool {arr_name}_contains({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return true; }} return false; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline nami_opt_int_t {arr_name}_indexOf({arr_name} a, {elem_c} val) {{ for (int64_t i = 0; i < a.length; i++) {{ if ({eq_expr}) return (nami_opt_int_t){{ .has_value = true, .value = i }}; }} return (nami_opt_int_t){{ .has_value = false }}; }}"
+            )
+            .unwrap();
+        }
+        if *elem_ty == Type::String {
+            writeln!(
+                self.out,
+                "static nami_str_t {arr_name}_join({arr_name} a, nami_str_t sep) {{ if (a.length == 0) return nami_str_lit(\"\"); size_t slen = strlen(sep.ptr); size_t total = 1; for (int64_t i = 0; i < a.length; i++) {{ total += strlen(a.data[i].ptr); if (i > 0) total += slen; }} char* buf = NULL; nami_str_t res = nami_str_alloc(total, &buf); if (!buf) return res; char* p = buf; for (int64_t i = 0; i < a.length; i++) {{ if (i > 0 && slen > 0) {{ memcpy(p, sep.ptr, slen); p += slen; }} size_t elen = strlen(a.data[i].ptr); memcpy(p, a.data[i].ptr, elen); p += elen; }} *p = '\\0'; return res; }}"
+            )
+            .unwrap();
+        }
+        Ok(())
+    }
+
+    fn emit_hof_var_decl(
+        &mut self,
+        name: &str,
+        value: &Expr,
+    ) -> Result<Option<Type>, CodegenError> {
+        let ExprKind::Call { callee, args } = &value.kind else {
+            return Ok(None);
+        };
+        let ExprKind::Member { object, property } = &callee.kind else {
+            return Ok(None);
+        };
+        if !matches!(property.as_str(), "map" | "filter" | "find") || args.len() != 1 {
+            return Ok(None);
+        }
+        let ExprKind::Arrow { param, body } = &args[0].kind else {
+            return Ok(None);
+        };
+        let Type::Array(elem_ty) = self.infer_expr(object) else {
+            return Ok(None);
+        };
+        let obj_c = self.emit_expr(object)?;
+        let idx_tmp = self.next_tmp("i");
+
+        match property.as_str() {
+            "map" => {
+                let out_elem_ty =
+                    self.infer_expr_with_bindings(body, &[(param.clone(), (*elem_ty).clone())]);
+                let out_arr_ty = Type::Array(Box::new(out_elem_ty.clone()));
+                let arr_c = c_type_name(&out_arr_ty)?;
+                self.extra_array_defs.push((arr_c.clone(), out_elem_ty.clone()));
+                let out_elem_c = c_type_name(&out_elem_ty)?;
+                let _ = out_elem_c;
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "{arr_c} {name} = ({arr_c}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }};"
+                )
+                .unwrap();
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                )
+                .unwrap();
+                self.indent += 1;
+                self.push_scope();
+                let decl = format_var_decl(false, &elem_ty, param)?;
+                self.write_indent();
+                writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                self.define(param.clone(), (*elem_ty).clone());
+                let body_c = self.emit_expr(body)?;
+                if out_elem_ty == Type::String && !is_borrowed_expr(body) && !matches!(body.kind, ExprKind::String(_)) {
+                    let tmp = self.next_tmp("mstr");
+                    self.write_indent();
+                    writeln!(self.out, "const nami_str_t {tmp} = {body_c};").unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "{arr_c}_push(&{name}, {tmp});").unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "nami_str_release({tmp});").unwrap();
+                } else {
+                    self.write_indent();
+                    writeln!(self.out, "{arr_c}_push(&{name}, {body_c});").unwrap();
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                self.track_arr_arc_var(name.to_string(), arr_c);
+                self.define(name.to_string(), out_arr_ty.clone());
+                Ok(Some(out_arr_ty))
+            }
+            "filter" => {
+                let out_arr_ty = Type::Array(elem_ty.clone());
+                let arr_c = c_type_name(&out_arr_ty)?;
+                self.extra_array_defs.push((arr_c.clone(), (*elem_ty).clone()));
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "{arr_c} {name} = ({arr_c}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }};"
+                )
+                .unwrap();
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                )
+                .unwrap();
+                self.indent += 1;
+                self.push_scope();
+                let decl = format_var_decl(false, &elem_ty, param)?;
+                self.write_indent();
+                writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                self.define(param.clone(), (*elem_ty).clone());
+                let cond_c = self.emit_expr(body)?;
+                self.write_indent();
+                writeln!(self.out, "if ({cond_c}) {{ {arr_c}_push(&{name}, {param}); }}").unwrap();
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                self.track_arr_arc_var(name.to_string(), arr_c);
+                self.define(name.to_string(), out_arr_ty.clone());
+                Ok(Some(out_arr_ty))
+            }
+            "find" => {
+                let opt_ty = Type::Nullable(elem_ty.clone());
+                let opt_c = c_type_name(&opt_ty)?;
+                self.write_indent();
+                writeln!(self.out, "{opt_c} {name} = ({opt_c}){{ .has_value = false }};").unwrap();
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                )
+                .unwrap();
+                self.indent += 1;
+                self.push_scope();
+                let decl = format_var_decl(false, &elem_ty, param)?;
+                self.write_indent();
+                writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                self.define(param.clone(), (*elem_ty).clone());
+                let cond_c = self.emit_expr(body)?;
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "if ({cond_c}) {{ {name} = ({opt_c}){{ .has_value = true, .value = {param} }}; break; }}"
+                )
+                .unwrap();
+                self.pop_scope();
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
+                self.define(name.to_string(), opt_ty.clone());
+                Ok(Some(opt_ty))
+            }
+            _ => Ok(None),
+        }
     }
 
     fn format_fn_signature(&self, func: &FunctionDecl) -> Result<String, CodegenError> {
@@ -797,6 +959,9 @@ impl CGenerator {
             } => {
                 match pattern {
                     BindingPattern::Ident(name) => {
+                        if self.emit_hof_var_decl(name, value)?.is_some() {
+                            return Ok(false);
+                        }
                         if let ExprKind::Try { expr: inner } = &value.kind {
                             let inner_ty = self.infer_expr(inner);
                             let inner_c = self.emit_expr(inner)?;
@@ -1261,6 +1426,44 @@ impl CGenerator {
                 Ok(false)
             }
             Stmt::Expr(expr) => {
+                if let ExprKind::Call { callee, args } = &expr.kind
+                    && let ExprKind::Member { object, property } = &callee.kind
+                    && property == "forEach"
+                    && args.len() == 1
+                    && let ExprKind::Arrow { param, body } = &args[0].kind
+                    && let Type::Array(elem_ty) = self.infer_expr(object)
+                {
+                    let obj_c = self.emit_expr(object)?;
+                    let idx_tmp = self.next_tmp("i");
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
+                    )
+                    .unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    let decl = format_var_decl(false, &elem_ty, param)?;
+                    self.write_indent();
+                    writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
+                    self.define(param.clone(), (*elem_ty).clone());
+                    if let ExprKind::Call { callee: bc, args: ba } = &body.kind
+                        && let ExprKind::Ident(bn) = &bc.kind
+                        && bn == "println"
+                        && ba.len() == 1
+                    {
+                        self.emit_println(&ba[0])?;
+                    } else {
+                        let bc = self.emit_expr(body)?;
+                        self.write_indent();
+                        writeln!(self.out, "{bc};").unwrap();
+                    }
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                    return Ok(false);
+                }
                 if let ExprKind::Switch { subject, arms } = &expr.kind {
                     self.emit_switch_stmt(subject, arms, SwitchTarget::Discard)?;
                     return Ok(false);
@@ -1910,8 +2113,8 @@ impl CGenerator {
                     ))
                 }
             }
-            ExprKind::Try { .. } => Err(CodegenError {
-                message: "`?` is currently supported in `const x = expr?` / `let x = expr?` statements"
+            ExprKind::Try { .. } | ExprKind::Arrow { .. } => Err(CodegenError {
+                message: "standalone `?` / arrow expression is not supported in this position"
                     .to_string(),
             }),
             ExprKind::Index { object, index } => {

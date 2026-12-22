@@ -245,6 +245,10 @@ pub enum ExprKind {
     Try {
         expr: Box<Expr>,
     },
+    Arrow {
+        param: String,
+        body: Box<Expr>,
+    },
     Index {
         object: Box<Expr>,
         index: Box<Expr>,

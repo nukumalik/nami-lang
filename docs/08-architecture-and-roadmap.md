@@ -42,7 +42,8 @@ cc -O2 -std=c11 → native binary
 
 ## Current Limitations (v0.1/v0.2)
 
-- Closures/lambdas (`x => expr`), maps, and generics `<T>` are not yet implemented.
+- Maps and generics `<T>` are not yet implemented.
+- Arrow functions currently support expression bodies (`x => expr`) inside `map`, `filter`, `find`, and `forEach` (block-body closures stored in variables are not yet implemented).
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
 - `switch` currently targets discriminated unions with `bool` or `string` literal tags.
 
@@ -50,7 +51,7 @@ cc -O2 -std=c11 → native binary
 
 - **v0.2:**
   - Extend compile-time ARC to structs containing heap fields and cycle handling
-  - Arrow functions/closures for higher-order array methods (`map`, `filter`, `find`)
+  - Minimal standard library (`readFile`, `writeFile`, `args`, `exit`)
   - Fixed-width numeric types (`i32`, `u8`, `f32`)
 - **v0.3:**
   - Module system (`import`/`export`), minimal standard library (I/O, fs, net, JSON)

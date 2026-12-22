@@ -1103,10 +1103,24 @@ impl Parser {
                 kind: ExprKind::Null,
                 span: tok.span,
             }),
-            TokenKind::Ident(name) => Ok(Expr {
-                kind: ExprKind::Ident(name),
-                span: tok.span,
-            }),
+            TokenKind::Ident(name) => {
+                if self.eat(&TokenKind::Arrow) {
+                    let body = self.parse_expr(0)?;
+                    let span = tok.span.merge(body.span);
+                    Ok(Expr {
+                        kind: ExprKind::Arrow {
+                            param: name,
+                            body: Box::new(body),
+                        },
+                        span,
+                    })
+                } else {
+                    Ok(Expr {
+                        kind: ExprKind::Ident(name),
+                        span: tok.span,
+                    })
+                }
+            }
             // Allow `Error("msg")` constructor call syntax from the v0.1 spec
             TokenKind::ErrorType => Ok(Expr {
                 kind: ExprKind::Ident("Error".to_string()),
@@ -1136,6 +1150,25 @@ impl Parser {
             }
             TokenKind::Switch => self.parse_switch(tok.span),
             TokenKind::LParen => {
+                // Support `(x) => expr` single-param arrow syntax
+                if let Some(TokenKind::Ident(name)) = self.tokens.get(self.pos).map(|t| &t.kind)
+                    && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::RParen))
+                    && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::Arrow))
+                {
+                    let param = name.clone();
+                    self.advance(); // ident
+                    self.advance(); // `)`
+                    self.advance(); // `=>`
+                    let body = self.parse_expr(0)?;
+                    let span = tok.span.merge(body.span);
+                    return Ok(Expr {
+                        kind: ExprKind::Arrow {
+                            param,
+                            body: Box::new(body),
+                        },
+                        span,
+                    });
+                }
                 let expr = self.parse_expr(0)?;
                 self.expect(&TokenKind::RParen, "`)`")?;
                 Ok(expr)
@@ -1557,6 +1590,23 @@ interface Named {
         assert_eq!(id.methods.len(), 1);
         assert_eq!(id.methods[0].name, "greet");
         assert_eq!(id.methods[0].params.len(), 1);
+    }
+
+    #[test]
+    fn parses_arrow_functions_in_array_methods() {
+        let src = r#"
+function main(): void {
+  const nums: int[] = [1, 2, 3]
+  const doubled = nums.map(x => x * 2)
+  const evens = doubled.filter((n) => n % 2 == 0)
+  evens.forEach(e => println(e))
+}
+"#;
+        let program = parse(src).expect("should parse arrow functions");
+        let Item::Function(f) = &program.items[0] else {
+            panic!("expected Function");
+        };
+        assert_eq!(f.body.stmts.len(), 4);
     }
 
     #[test]

@@ -1,0 +1,16 @@
+function main(): void {
+  const nums: int[] = [1, 2, 3, 4, 5, 6]
+  const factor = 10
+
+  // Captures outer `factor` with zero heap closure overhead
+  const scaled = nums.map(x => x * factor)
+  const big = scaled.filter((n) => n >= 30)
+  const found = big.find(n => n == 40)
+  const missingOpt = big.find(n => n == 999)
+
+  println(`first match=${found ?? -1}, missing=${missingOpt ?? -1}`)
+
+  // Type transformation: int[] -> string[] (ARC-managed)
+  const labels = big.map(n => `val:${n}`)
+  labels.forEach(s => println(s))
+}
