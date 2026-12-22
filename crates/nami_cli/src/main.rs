@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, process};
 
+mod diagnostics;
+
+use diagnostics::format_diagnostic;
 use nami_codegen_c::emit_c;
 use nami_lexer::Lexer;
 use nami_parser::ast::{Item, Program};
@@ -45,7 +48,10 @@ fn main() {
             match parse(&src) {
                 Ok(program) => println!("{:#?}", program),
                 Err(err) => {
-                    eprintln!("{}", err);
+                    eprint!(
+                        "{}",
+                        format_diagnostic("parse", path, &src, err.span, &err.message)
+                    );
                     process::exit(1);
                 }
             }
@@ -128,7 +134,9 @@ struct ModuleLoader {
     visiting: HashSet<PathBuf>,
     loaded: HashSet<PathBuf>,
     exports: HashMap<PathBuf, HashMap<String, bool>>, // path -> (symbol_name -> is_exported)
+    sources: HashMap<PathBuf, String>,
     merged_items: Vec<Item>,
+    item_sources: Vec<PathBuf>,
 }
 
 impl ModuleLoader {
@@ -137,7 +145,9 @@ impl ModuleLoader {
             visiting: HashSet::new(),
             loaded: HashSet::new(),
             exports: HashMap::new(),
+            sources: HashMap::new(),
             merged_items: Vec::new(),
+            item_sources: Vec::new(),
         }
     }
 
@@ -172,7 +182,9 @@ impl ModuleLoader {
 
         let src = fs::read_to_string(&canon)
             .map_err(|e| format!("Error reading {}: {e}", canon.display()))?;
-        let program = parse(&src).map_err(|e| format!("{}: {e}", canon.display()))?;
+        self.sources.insert(canon.clone(), src.clone());
+        let program = parse(&src)
+            .map_err(|e| format_diagnostic("parse", &canon, &src, e.span, &e.message))?;
 
         // Collect declarations & export visibility for this module
         let mut decls = HashMap::new();
@@ -208,15 +220,24 @@ impl ModuleLoader {
                     match target_decls.get(name) {
                         Some(true) => {}
                         Some(false) => {
-                            return Err(format!(
-                                "Module error at {}:{}: symbol `{name}` in `{}` is private (add `export` to import it)",
-                                imp.span.line, imp.span.col, imp.path
+                            return Err(format_diagnostic(
+                                "module",
+                                &canon,
+                                &src,
+                                imp.span,
+                                &format!(
+                                    "symbol `{name}` in `{}` is private (add `export` to import it)",
+                                    imp.path
+                                ),
                             ));
                         }
                         None => {
-                            return Err(format!(
-                                "Module error at {}:{}: module `{}` does not export `{name}`",
-                                imp.span.line, imp.span.col, imp.path
+                            return Err(format_diagnostic(
+                                "module",
+                                &canon,
+                                &src,
+                                imp.span,
+                                &format!("module `{}` does not export `{name}`", imp.path),
                             ));
                         }
                     }
@@ -228,6 +249,7 @@ impl ModuleLoader {
         for item in program.items {
             if !matches!(item, Item::Import(_)) {
                 self.merged_items.push(item);
+                self.item_sources.push(canon.clone());
             }
         }
 
@@ -240,15 +262,37 @@ impl ModuleLoader {
 fn load_and_check(path: &Path) -> Program {
     let mut loader = ModuleLoader::new();
     if let Err(err) = loader.load(path) {
-        eprintln!("{}", err);
+        eprint!("{}", err);
+        if !err.ends_with('\n') {
+            eprintln!();
+        }
         process::exit(1);
     }
     let program = Program {
         items: loader.merged_items,
     };
     if let Err(errors) = check(&program) {
+        let entry_canon = fs::canonicalize(path).ok();
         for err in errors {
-            eprintln!("{}", err);
+            let err_canon = err
+                .item_index
+                .and_then(|i| loader.item_sources.get(i))
+                .or(entry_canon.as_ref());
+            if let Some(canon) = err_canon
+                && let Some(src) = loader.sources.get(canon)
+            {
+                let display_path = if entry_canon.as_ref() == Some(canon) {
+                    path
+                } else {
+                    canon.as_path()
+                };
+                eprint!(
+                    "{}",
+                    format_diagnostic("type", display_path, src, err.span, &err.message)
+                );
+            } else {
+                eprintln!("{}", err);
+            }
         }
         process::exit(1);
     }

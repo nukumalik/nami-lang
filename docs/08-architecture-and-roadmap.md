@@ -55,6 +55,6 @@ cc -O2 -std=c11 → native binary
 - **v0.3:**
   - Broader standard library (net, JSON)
   - Generics `<T>`
-  - Rich Rust-style diagnostic rendering with source snippets and fix hints
+  - Richer fix hints on diagnostics
 - **v1.0+:**
   - Cranelift backend for fast debug builds and LLVM backend for max-optimization release builds

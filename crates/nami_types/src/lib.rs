@@ -65,6 +65,7 @@ impl Type {
 pub struct TypeError {
     pub message: String,
     pub span: Span,
+    pub item_index: Option<usize>,
 }
 
 impl fmt::Display for TypeError {
@@ -149,6 +150,7 @@ pub struct TypeChecker {
     scopes: Vec<Scope>,
     current_return: Type,
     loop_depth: usize,
+    current_item: Option<usize>,
     pub errors: Vec<TypeError>,
 }
 
@@ -252,6 +254,7 @@ impl TypeChecker {
             scopes: Vec::new(),
             current_return: Type::Void,
             loop_depth: 0,
+            current_item: None,
             errors: Vec::new(),
         }
     }
@@ -260,7 +263,8 @@ impl TypeChecker {
         let mutating_methods = infer_mutating_methods(program);
 
         // Pass 1a: register all struct and discriminated union type declarations
-        for item in &program.items {
+        for (idx, item) in program.items.iter().enumerate() {
+            self.current_item = Some(idx);
             match item {
                 Item::InterfaceDecl(id) => {
                     if self.structs.contains_key(&id.name)
@@ -380,7 +384,8 @@ impl TypeChecker {
         }
 
         // Pass 1b: register all top-level functions and extension methods
-        for item in &program.items {
+        for (idx, item) in program.items.iter().enumerate() {
+            self.current_item = Some(idx);
             let Item::Function(func) = item else {
                 continue;
             };
@@ -433,12 +438,14 @@ impl TypeChecker {
         }
 
         // Pass 2: type-check function & method bodies
-        for item in &program.items {
+        for (idx, item) in program.items.iter().enumerate() {
+            self.current_item = Some(idx);
             let Item::Function(func) = item else {
                 continue;
             };
             self.check_function(func);
         }
+        self.current_item = None;
     }
 
     fn check_function(&mut self, func: &FunctionDecl) {
@@ -2225,7 +2232,11 @@ impl TypeChecker {
     }
 
     fn error(&mut self, message: String, span: Span) {
-        self.errors.push(TypeError { message, span });
+        self.errors.push(TypeError {
+            message,
+            span,
+            item_index: self.current_item,
+        });
     }
 }
 
