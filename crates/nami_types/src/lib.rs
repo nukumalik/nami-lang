@@ -4,7 +4,7 @@ use std::fmt;
 use nami_lexer::Span;
 use nami_parser::ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, Item, Program, Stmt,
-    TemplatePart, TypeExpr, TypeKind, UnaryOp,
+    TagValue, TemplatePart, TypeExpr, TypeKind, UnaryOp,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +18,7 @@ pub enum Type {
     Null,
     Named(String),
     Nullable(Box<Type>),
+    Array(Box<Type>),
     Tuple(Vec<Type>),
     /// Used internally for builtins like `println` that accept any single value.
     AnyBuiltin,
@@ -36,6 +37,7 @@ impl fmt::Display for Type {
             Type::Null => write!(f, "null"),
             Type::Named(name) => write!(f, "{name}"),
             Type::Nullable(inner) => write!(f, "{inner}?"),
+            Type::Array(inner) => write!(f, "{inner}[]"),
             Type::Tuple(elems) => {
                 let parts: Vec<String> = elems.iter().map(ToString::to_string).collect();
                 write!(f, "[{}]", parts.join(", "))
@@ -113,8 +115,21 @@ struct Scope {
     bindings: HashMap<String, Binding>,
 }
 
+#[derive(Debug, Clone)]
+pub struct UnionVariantInfo {
+    pub tag_value: TagValue,
+    pub fields: Vec<(String, Type)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnionInfo {
+    pub tag_field: String,
+    pub variants: Vec<UnionVariantInfo>,
+}
+
 pub struct TypeChecker {
     structs: HashMap<String, Vec<StructFieldInfo>>,
+    unions: HashMap<String, UnionInfo>,
     functions: HashMap<String, FnSig>,
     methods: HashMap<(String, String), MethodSig>,
     scopes: Vec<Scope>,
@@ -159,6 +174,7 @@ impl TypeChecker {
 
         Self {
             structs: HashMap::new(),
+            unions: HashMap::new(),
             functions,
             methods: HashMap::new(),
             scopes: Vec::new(),
@@ -170,36 +186,94 @@ impl TypeChecker {
     pub fn check_program(&mut self, program: &Program) {
         let mutating_methods = infer_mutating_methods(program);
 
-        // Pass 1a: register all struct type declarations
+        // Pass 1a: register all struct and discriminated union type declarations
         for item in &program.items {
-            if let Item::TypeDecl(td) = item {
-                if self.structs.contains_key(&td.name) {
-                    self.error(format!("duplicate type declaration `{}`", td.name), td.span);
-                    continue;
-                }
-                let mut fields = Vec::with_capacity(td.fields.len());
-                let mut seen = HashMap::new();
-                for f in &td.fields {
-                    if seen.insert(f.name.clone(), ()).is_some() {
-                        self.error(
-                            format!("duplicate field `{}` in type `{}`", f.name, td.name),
-                            f.span,
-                        );
+            match item {
+                Item::TypeDecl(td) => {
+                    if self.structs.contains_key(&td.name) || self.unions.contains_key(&td.name) {
+                        self.error(format!("duplicate type declaration `{}`", td.name), td.span);
                         continue;
                     }
-                    let base = resolve_type(&f.ty);
-                    let final_ty = if f.optional && !matches!(base, Type::Nullable(_)) {
-                        Type::Nullable(Box::new(base))
-                    } else {
-                        base
-                    };
-                    fields.push(StructFieldInfo {
-                        name: f.name.clone(),
-                        ty: final_ty,
-                        immutable: f.immutable,
-                    });
+                    let mut fields = Vec::with_capacity(td.fields.len());
+                    let mut seen = HashMap::new();
+                    for f in &td.fields {
+                        if seen.insert(f.name.clone(), ()).is_some() {
+                            self.error(
+                                format!("duplicate field `{}` in type `{}`", f.name, td.name),
+                                f.span,
+                            );
+                            continue;
+                        }
+                        let base = resolve_type(&f.ty);
+                        let final_ty = if f.optional && !matches!(base, Type::Nullable(_)) {
+                            Type::Nullable(Box::new(base))
+                        } else {
+                            base
+                        };
+                        fields.push(StructFieldInfo {
+                            name: f.name.clone(),
+                            ty: final_ty,
+                            immutable: f.immutable,
+                        });
+                    }
+                    self.structs.insert(td.name.clone(), fields);
                 }
-                self.structs.insert(td.name.clone(), fields);
+                Item::UnionDecl(ud) => {
+                    if self.structs.contains_key(&ud.name) || self.unions.contains_key(&ud.name) {
+                        self.error(format!("duplicate type declaration `{}`", ud.name), ud.span);
+                        continue;
+                    }
+                    let Some(first) = ud.variants.first() else {
+                        self.error(
+                            format!("union `{}` must declare at least one variant", ud.name),
+                            ud.span,
+                        );
+                        continue;
+                    };
+                    let tag_field = first.tag_field.clone();
+                    let mut seen_tags = HashSet::new();
+                    let mut variants = Vec::with_capacity(ud.variants.len());
+                    for v in &ud.variants {
+                        if v.tag_field != tag_field {
+                            self.error(
+                                format!(
+                                    "all variants of union `{}` must share discriminant field `{tag_field}`, found `{}`",
+                                    ud.name, v.tag_field
+                                ),
+                                v.span,
+                            );
+                            continue;
+                        }
+                        if !seen_tags.insert(v.tag_value.clone()) {
+                            self.error(
+                                format!(
+                                    "duplicate variant tag `{}` in union `{}`",
+                                    format_tag(&v.tag_value),
+                                    ud.name
+                                ),
+                                v.span,
+                            );
+                            continue;
+                        }
+                        let fields = v
+                            .fields
+                            .iter()
+                            .map(|(n, ty)| (n.clone(), resolve_type(ty)))
+                            .collect();
+                        variants.push(UnionVariantInfo {
+                            tag_value: v.tag_value.clone(),
+                            fields,
+                        });
+                    }
+                    self.unions.insert(
+                        ud.name.clone(),
+                        UnionInfo {
+                            tag_field,
+                            variants,
+                        },
+                    );
+                }
+                _ => {}
             }
         }
 
@@ -514,6 +588,46 @@ impl TypeChecker {
                             );
                         }
                     }
+                    ExprKind::Index { object, index } => {
+                        if let Some(root_name) = root_ident(object)
+                            && let Some(binding) = self.lookup(root_name)
+                            && !binding.mutable
+                        {
+                            self.error(
+                                format!(
+                                    "cannot mutate element on deeply immutable `const` array `{root_name}`"
+                                ),
+                                *span,
+                            );
+                        }
+                        let obj_ty = self.check_expr(object);
+                        let idx_ty = self.check_expr(index);
+                        if idx_ty != Type::Int && idx_ty != Type::Unknown {
+                            self.error(
+                                format!("array index must be `int`, found `{idx_ty}`"),
+                                index.span,
+                            );
+                        }
+                        match obj_ty {
+                            Type::Array(elem_ty) => {
+                                if !is_assignable(&val_ty, &elem_ty) {
+                                    self.error(
+                                        format!(
+                                            "cannot assign value of type `{val_ty}` to array element of type `{elem_ty}`"
+                                        ),
+                                        value.span,
+                                    );
+                                }
+                            }
+                            Type::Unknown => {}
+                            other => {
+                                self.error(
+                                    format!("cannot index into non-array type `{other}`"),
+                                    object.span,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         self.error("invalid assignment target".to_string(), target.span);
                     }
@@ -636,6 +750,66 @@ impl TypeChecker {
                 self.check_block(body);
                 false
             }
+            Stmt::ForOf {
+                mutable,
+                binding,
+                iterable,
+                body,
+                ..
+            } => {
+                let iter_ty = self.check_expr(iterable);
+                let elem_ty = match iter_ty {
+                    Type::Array(inner) => *inner,
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(
+                            format!("`for ... of` requires an array type, found `{other}`"),
+                            iterable.span,
+                        );
+                        Type::Unknown
+                    }
+                };
+                self.push_scope();
+                self.define(
+                    binding.clone(),
+                    Binding {
+                        ty: elem_ty,
+                        mutable: *mutable,
+                        guarded_by_err: None,
+                        narrowed_non_null: false,
+                    },
+                );
+                self.check_block(body);
+                self.pop_scope();
+                false
+            }
+            Stmt::ForClassic {
+                init,
+                condition,
+                update,
+                body,
+                ..
+            } => {
+                self.push_scope();
+                if let Some(init_stmt) = init {
+                    self.check_stmt(init_stmt);
+                }
+                if let Some(cond_expr) = condition {
+                    let cond_ty = self.check_expr(cond_expr);
+                    if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                        self.error(
+                            format!("`for` condition must be `bool`, found `{cond_ty}`"),
+                            cond_expr.span,
+                        );
+                    }
+                }
+                if let Some(upd_stmt) = update {
+                    self.check_stmt(upd_stmt);
+                }
+                self.check_block(body);
+                self.pop_scope();
+                false
+            }
             Stmt::Expr(expr) => {
                 self.check_expr(expr);
                 false
@@ -644,10 +818,24 @@ impl TypeChecker {
     }
 
     fn check_expr_with_expected(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        if let (ExprKind::Tuple(elems), Some(Type::Array(elem_ty))) = (&expr.kind, expected) {
+            for e in elems {
+                let actual = self.check_expr_with_expected(e, Some(elem_ty));
+                if !is_assignable(&actual, elem_ty) {
+                    self.error(
+                        format!(
+                            "array element mismatch: expected `{elem_ty}`, found `{actual}`"
+                        ),
+                        e.span,
+                    );
+                }
+            }
+            return Type::Array(elem_ty.clone());
+        }
         if let ExprKind::ObjectLit(entries) = &expr.kind {
-            let Some(Type::Named(struct_name)) = expected else {
+            let Some(Type::Named(type_name)) = expected else {
                 self.error(
-                    "object literal requires a target struct type annotation (e.g. `const u: User = { ... }`)"
+                    "object literal requires a target struct or union type annotation (e.g. `const u: User = { ... }`)"
                         .to_string(),
                     expr.span,
                 );
@@ -656,6 +844,97 @@ impl TypeChecker {
                 }
                 return Type::Unknown;
             };
+
+            // Discriminated union object literal: `{ ok: true, value: "hi" }`
+            if let Some(union_info) = self.unions.get(type_name).cloned() {
+                let Some((_, tag_expr)) = entries.iter().find(|(k, _)| k == &union_info.tag_field)
+                else {
+                    self.error(
+                        format!(
+                            "union `{type_name}` literal must specify discriminant field `{}`",
+                            union_info.tag_field
+                        ),
+                        expr.span,
+                    );
+                    return Type::Unknown;
+                };
+                let Some(tag_val) = expr_to_tag_value(tag_expr) else {
+                    self.error(
+                        format!(
+                            "discriminant field `{}` in `{type_name}` must be a bool or string literal",
+                            union_info.tag_field
+                        ),
+                        tag_expr.span,
+                    );
+                    return Type::Unknown;
+                };
+                let Some(variant) = union_info
+                    .variants
+                    .iter()
+                    .find(|v| v.tag_value == tag_val)
+                else {
+                    self.error(
+                        format!(
+                            "no variant in union `{type_name}` matches `{}: {}`",
+                            union_info.tag_field,
+                            format_tag(&tag_val)
+                        ),
+                        tag_expr.span,
+                    );
+                    return Type::Unknown;
+                };
+
+                let mut provided = HashMap::new();
+                for (k, val_expr) in entries {
+                    if k == &union_info.tag_field {
+                        continue;
+                    }
+                    if provided.insert(k.clone(), ()).is_some() {
+                        self.error(
+                            format!("duplicate field `{k}` in `{type_name}` literal"),
+                            val_expr.span,
+                        );
+                        continue;
+                    }
+                    let Some((_, expected_field_ty)) = variant.fields.iter().find(|(n, _)| n == k)
+                    else {
+                        self.error(
+                            format!(
+                                "variant `{}: {}` of `{type_name}` has no field `{k}`",
+                                union_info.tag_field,
+                                format_tag(&tag_val)
+                            ),
+                            val_expr.span,
+                        );
+                        self.check_expr(val_expr);
+                        continue;
+                    };
+                    let actual = self.check_expr_with_expected(val_expr, Some(expected_field_ty));
+                    if !is_assignable(&actual, expected_field_ty) {
+                        self.error(
+                            format!(
+                                "field `{k}` in `{type_name}` expects `{expected_field_ty}`, found `{actual}`"
+                            ),
+                            val_expr.span,
+                        );
+                    }
+                }
+                for (f_name, f_ty) in &variant.fields {
+                    if !provided.contains_key(f_name) {
+                        self.error(
+                            format!(
+                                "missing required field `{f_name}: {f_ty}` for variant `{}: {}` of `{type_name}`",
+                                union_info.tag_field,
+                                format_tag(&tag_val)
+                            ),
+                            expr.span,
+                        );
+                    }
+                }
+                return Type::Named(type_name.clone());
+            }
+
+            let struct_name = type_name;
             let Some(fields) = self.structs.get(struct_name).cloned() else {
                 self.error(format!("unknown struct type `{struct_name}`"), expr.span);
                 for (_, val) in entries {
@@ -761,6 +1040,124 @@ impl TypeChecker {
                 Type::Tuple(elem_types)
             }
             ExprKind::ObjectLit(_) => self.check_expr_with_expected(expr, None),
+            ExprKind::Switch { subject, arms } => {
+                let subj_ty = self.check_expr(subject);
+                let Type::Named(union_name) = subj_ty else {
+                    if subj_ty != Type::Unknown {
+                        self.error(
+                            format!("`switch` requires a discriminated union type, found `{subj_ty}`"),
+                            subject.span,
+                        );
+                    }
+                    return Type::Unknown;
+                };
+                let Some(union_info) = self.unions.get(&union_name).cloned() else {
+                    self.error(
+                        format!("type `{union_name}` is not a discriminated union"),
+                        subject.span,
+                    );
+                    return Type::Unknown;
+                };
+
+                let mut covered: HashSet<TagValue> = HashSet::new();
+                let mut result_ty: Option<Type> = None;
+
+                for arm in arms {
+                    if arm.tag_field != union_info.tag_field {
+                        self.error(
+                            format!(
+                                "expected discriminant field `{}` in switch case on `{union_name}`, found `{}`",
+                                union_info.tag_field, arm.tag_field
+                            ),
+                            arm.span,
+                        );
+                        continue;
+                    }
+                    let Some(variant) = union_info
+                        .variants
+                        .iter()
+                        .find(|v| v.tag_value == arm.tag_value)
+                    else {
+                        self.error(
+                            format!(
+                                "unknown variant `{}: {}` for union `{union_name}`",
+                                arm.tag_field,
+                                format_tag(&arm.tag_value)
+                            ),
+                            arm.span,
+                        );
+                        continue;
+                    };
+                    if !covered.insert(arm.tag_value.clone()) {
+                        self.error(
+                            format!(
+                                "duplicate switch case `{}: {}` for union `{union_name}`",
+                                arm.tag_field,
+                                format_tag(&arm.tag_value)
+                            ),
+                            arm.span,
+                        );
+                    }
+
+                    self.push_scope();
+                    for b_name in &arm.bindings {
+                        let Some((_, f_ty)) = variant.fields.iter().find(|(n, _)| n == b_name)
+                        else {
+                            self.error(
+                                format!(
+                                    "variant `{}: {}` of `{union_name}` has no field `{b_name}`",
+                                    arm.tag_field,
+                                    format_tag(&arm.tag_value)
+                                ),
+                                arm.span,
+                            );
+                            continue;
+                        };
+                        self.define(
+                            b_name.clone(),
+                            Binding {
+                                ty: f_ty.clone(),
+                                mutable: false,
+                                guarded_by_err: None,
+                                narrowed_non_null: false,
+                            },
+                        );
+                    }
+                    let arm_ty = self.check_expr(&arm.body);
+                    self.pop_scope();
+
+                    if let Some(ref prev_ty) = result_ty {
+                        if !is_assignable(&arm_ty, prev_ty) && !is_assignable(prev_ty, &arm_ty) {
+                            self.error(
+                                format!(
+                                    "switch arm type mismatch: expected `{prev_ty}`, found `{arm_ty}`"
+                                ),
+                                arm.body.span,
+                            );
+                        }
+                    } else {
+                        result_ty = Some(arm_ty);
+                    }
+                }
+
+                let missing: Vec<String> = union_info
+                    .variants
+                    .iter()
+                    .filter(|v| !covered.contains(&v.tag_value))
+                    .map(|v| format!("{{ {}: {} }}", union_info.tag_field, format_tag(&v.tag_value)))
+                    .collect();
+                if !missing.is_empty() {
+                    self.error(
+                        format!(
+                            "non-exhaustive switch on `{union_name}`: missing case(s): {}",
+                            missing.join(", ")
+                        ),
+                        expr.span,
+                    );
+                }
+
+                result_ty.unwrap_or(Type::Void)
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let ty = self.check_expr(inner);
                 match op {
@@ -993,6 +1390,7 @@ impl TypeChecker {
                 match (obj_ty, property.as_str()) {
                     (Type::Error, "message") => Type::String,
                     (Type::String, "length") => Type::Int,
+                    (Type::Array(_), "length") => Type::Int,
                     (Type::Named(struct_name), prop) => {
                         let Some(fields) = self.structs.get(&struct_name) else {
                             self.error(format!("unknown type `{struct_name}`"), expr.span);
@@ -1028,7 +1426,7 @@ impl TypeChecker {
                 }
             }
             ExprKind::Index { object, index } => {
-                let _obj_ty = self.check_expr(object);
+                let obj_ty = self.check_expr(object);
                 let idx_ty = self.check_expr(index);
                 if idx_ty != Type::Int && idx_ty != Type::Unknown {
                     self.error(
@@ -1036,7 +1434,17 @@ impl TypeChecker {
                         index.span,
                     );
                 }
-                Type::Unknown
+                match obj_ty {
+                    Type::Array(elem_ty) => *elem_ty,
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(
+                            format!("cannot index into non-array type `{other}`"),
+                            object.span,
+                        );
+                        Type::Unknown
+                    }
+                }
             }
         }
     }
@@ -1223,6 +1631,27 @@ fn stmt_mutates_self(
             expr_mutates_self(condition, recv_key, mutating)
                 || block_mutates_self(body, recv_key, mutating)
         }
+        Stmt::ForOf { iterable, body, .. } => {
+            expr_mutates_self(iterable, recv_key, mutating)
+                || block_mutates_self(body, recv_key, mutating)
+        }
+        Stmt::ForClassic {
+            init,
+            condition,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref()
+                .is_some_and(|s| stmt_mutates_self(s, recv_key, mutating))
+                || condition
+                    .as_ref()
+                    .is_some_and(|e| expr_mutates_self(e, recv_key, mutating))
+                || update
+                    .as_deref()
+                    .is_some_and(|s| stmt_mutates_self(s, recv_key, mutating))
+                || block_mutates_self(body, recv_key, mutating)
+        }
         Stmt::Expr(e) => expr_mutates_self(e, recv_key, mutating),
     }
 }
@@ -1253,11 +1682,32 @@ fn expr_mutates_self(
         ExprKind::ObjectLit(entries) => entries
             .iter()
             .any(|(_, v)| expr_mutates_self(v, recv_key, mutating)),
+        ExprKind::Switch { subject, arms } => {
+            expr_mutates_self(subject, recv_key, mutating)
+                || arms
+                    .iter()
+                    .any(|a| expr_mutates_self(&a.body, recv_key, mutating))
+        }
         ExprKind::Template(parts) => parts.iter().any(|p| match p {
             TemplatePart::Expr(e) => expr_mutates_self(e, recv_key, mutating),
             TemplatePart::Literal(_) => false,
         }),
         _ => false,
+    }
+}
+
+fn expr_to_tag_value(expr: &Expr) -> Option<TagValue> {
+    match &expr.kind {
+        ExprKind::Bool(b) => Some(TagValue::Bool(*b)),
+        ExprKind::String(s) => Some(TagValue::String(s.clone())),
+        _ => None,
+    }
+}
+
+fn format_tag(tag: &TagValue) -> String {
+    match tag {
+        TagValue::Bool(b) => b.to_string(),
+        TagValue::String(s) => format!("\"{s}\""),
     }
 }
 
@@ -1271,6 +1721,7 @@ fn resolve_type(ty: &TypeExpr) -> Type {
         TypeKind::Error => Type::Error,
         TypeKind::Named(name) => Type::Named(name.clone()),
         TypeKind::Nullable(inner) => Type::Nullable(Box::new(resolve_type(inner))),
+        TypeKind::Array(inner) => Type::Array(Box::new(resolve_type(inner))),
         TypeKind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve_type).collect()),
     }
 }
@@ -1600,5 +2051,70 @@ function User.resetId(self): void {
 "#;
         let errs = check_src(bad_imm_field).unwrap_err();
         assert!(errs[0].message.contains("immutable field"));
+    }
+
+    #[test]
+    fn checks_discriminated_union_and_exhaustive_switch() {
+        let ok = r#"
+type ApiResult =
+  | { ok: true, value: string }
+  | { ok: false, error: string }
+
+function handle(res: ApiResult): string {
+  return switch (res) {
+    case { ok: true, value } => `OK: ${value}`,
+    case { ok: false, error } => `Error: ${error}`,
+  }
+}
+
+function main(): void {
+  const r: ApiResult = { ok: true, value: "nami" }
+  println(handle(r))
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        // Missing `ok: false` arm must fail exhaustiveness check
+        let non_exhaustive = r#"
+type ApiResult =
+  | { ok: true, value: string }
+  | { ok: false, error: string }
+
+function handle(res: ApiResult): string {
+  return switch (res) {
+    case { ok: true, value } => `OK: ${value}`,
+  }
+}
+"#;
+        let errs = check_src(non_exhaustive).unwrap_err();
+        assert!(errs[0].message.contains("non-exhaustive"));
+    }
+
+    #[test]
+    fn checks_arrays_indexing_and_for_loops() {
+        let ok = r#"
+function main(): void {
+  let nums: int[] = [10, 20, 30]
+  nums[0] = 99
+  let sum = 0
+  for (const n of nums) {
+    sum = sum + n
+  }
+  for (let i = 0; i < nums.length; i = i + 1) {
+    println(nums[i])
+  }
+  println(sum)
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        let bad_const_idx = r#"
+function main(): void {
+  const nums: int[] = [1, 2, 3]
+  nums[0] = 9
+}
+"#;
+        let errs = check_src(bad_const_idx).unwrap_err();
+        assert!(errs[0].message.contains("deeply immutable"));
     }
 }

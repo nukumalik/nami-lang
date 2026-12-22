@@ -78,3 +78,4 @@ Hello, John Doe!
 | `examples/structs.nm` | `type` structs, `id!`, `email?`, extension methods, auto-inferred `self` |
 | `examples/unions.nm` | Discriminated unions (`bool` & `string` tags), exhaustive `switch`/`case` |
 | `examples/arrays_and_loops.nm` | `T[]` arrays, bounds checks, `for..of`, classic `for` |
+| `examples/arc_strings.nm` | Compile-time ARC for heap strings (reassignment, copy, move, loop release) |

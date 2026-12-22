@@ -45,7 +45,7 @@ Semicolons are optional in Nami. The lexer inserts semicolons deterministically 
 | `int` | `int64_t` | 64-bit signed integer |
 | `float` | `double` | 64-bit IEEE 754 floating-point (no separate `double` type) |
 | `bool` | `bool` | Strictly `true` or `false` |
-| `string` | `const char*` | UTF-8 string literal or formatted string |
+| `string` | `nami_str_t` | UTF-8 string (`{ ptr, rc }` with compile-time ARC; `rc == NULL` for literals) |
 | `void` | `void` | Functions returning no value |
 | `Error` | `nami_error_t` | Built-in error struct with `.message: string` |
 

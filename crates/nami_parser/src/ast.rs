@@ -9,6 +9,37 @@ pub struct Program {
 pub enum Item {
     Function(FunctionDecl),
     TypeDecl(TypeDecl),
+    UnionDecl(UnionDecl),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TagValue {
+    Bool(bool),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnionDecl {
+    pub name: String,
+    pub variants: Vec<UnionVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnionVariant {
+    pub tag_field: String,
+    pub tag_value: TagValue,
+    pub fields: Vec<(String, TypeExpr)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitchArm {
+    pub tag_field: String,
+    pub tag_value: TagValue,
+    pub bindings: Vec<String>,
+    pub body: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +91,7 @@ pub enum TypeKind {
     Error,
     Named(String),
     Nullable(Box<TypeExpr>),
+    Array(Box<TypeExpr>),
     Tuple(Vec<TypeExpr>),
 }
 
@@ -110,6 +142,20 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    ForOf {
+        mutable: bool,
+        binding: String,
+        iterable: Expr,
+        body: Block,
+        span: Span,
+    },
+    ForClassic {
+        init: Option<Box<Stmt>>,
+        condition: Option<Expr>,
+        update: Option<Box<Stmt>>,
+        body: Block,
+        span: Span,
+    },
     Expr(Expr),
 }
 
@@ -136,6 +182,10 @@ pub enum ExprKind {
     Ident(String),
     Tuple(Vec<Expr>),
     ObjectLit(Vec<(String, Expr)>),
+    Switch {
+        subject: Box<Expr>,
+        arms: Vec<SwitchArm>,
+    },
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,

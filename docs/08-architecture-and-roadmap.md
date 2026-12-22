@@ -35,7 +35,10 @@ cc -O2 -std=c11 → native binary
 ## Current Memory Model (v0.1)
 
 - Primitives, structs, discriminated unions, nullable `T?`, tuples, and array headers live as **value types on the stack**.
-- Formatted strings created by `nami_format` (used for template interpolation and `toString`) are currently heap-allocated via `malloc` with a `TODO` marker for automatic deallocation when the compile-time ARC lowering pass lands.
+- Strings use **`nami_str_t` (`{ const char* ptr; int64_t* rc; }`)** with **compile-time scope-based ARC**:
+  - Static string literals set `rc = NULL` (zero `malloc`, zero `free`).
+  - Heap strings from `nami_format` / `toString` start at `rc = 1`, are retained on copy, moved on `return localStr`, safely released on reassignment, and automatically released at scope exit (including per-iteration inside loops).
+  - Compile with `-DNAMI_ARC_DEBUG` to report `ARC_LIVE=<n>` on `stderr` at program exit (verified `ARC_LIVE=0` in tests).
 
 ## Current Limitations (v0.1)
 
@@ -49,7 +52,7 @@ cc -O2 -std=c11 → native binary
 ## Roadmap
 
 - **v0.2:**
-  - Compile-time ARC lowering pass (automatic `free`/move optimization for heap strings and dynamic arrays)
+  - Extend compile-time ARC to dynamic arrays, structs containing heap fields, and cycle handling
   - Dynamic arrays (`push`/`pop`), `break`/`continue`, `interface` contracts
   - Error propagation sugar (`?`)
   - Fixed-width numeric types (`i32`, `u8`, `f32`)

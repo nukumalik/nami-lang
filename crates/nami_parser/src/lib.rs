@@ -4,7 +4,8 @@ use std::fmt;
 
 use ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, Item, Param,
-    Program, Stmt, StructField, TemplatePart, TypeDecl, TypeExpr, TypeKind, UnaryOp,
+    Program, Stmt, StructField, SwitchArm, TagValue, TemplatePart, TypeDecl, TypeExpr, TypeKind,
+    UnaryOp, UnionDecl, UnionVariant,
 };
 use nami_lexer::{Lexer, Span, Token, TokenKind};
 
@@ -110,7 +111,7 @@ impl Parser {
     fn parse_item(&mut self) -> Result<Item, ParseError> {
         match &self.peek().kind {
             TokenKind::Function => Ok(Item::Function(self.parse_function()?)),
-            TokenKind::Type => Ok(Item::TypeDecl(self.parse_type_decl()?)),
+            TokenKind::Type => self.parse_type_or_union(),
             other => Err(ParseError {
                 message: format!("expected top-level declaration, found {:?}", other),
                 span: self.peek().span,
@@ -118,13 +119,24 @@ impl Parser {
         }
     }
 
-    fn parse_type_decl(&mut self) -> Result<TypeDecl, ParseError> {
+    fn parse_type_or_union(&mut self) -> Result<Item, ParseError> {
         let kw = self.expect(&TokenKind::Type, "`type`")?;
         let (name, _) = self.expect_ident("type name")?;
         self.expect(&TokenKind::Eq, "`=`")?;
-        self.expect(&TokenKind::LBrace, "`{`")?;
 
-        let mut fields = Vec::new();
+        // Leading `|` always indicates a discriminated union declaration
+        if self.eat(&TokenKind::Pipe) {
+            return self.parse_union_variants(kw.span, name);
+        }
+
+        // Peek inside `{ ... }` by parsing fields/tags cleanly:
+        // If we encounter `|` after the first `{ ... }`, or any field has a literal tag (`true`/`false`/string),
+        // treat this declaration as a discriminated union.
+        let open = self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut struct_fields: Vec<StructField> = Vec::new();
+        let mut union_tag: Option<(String, TagValue)> = None;
+        let mut union_fields: Vec<(String, TypeExpr)> = Vec::new();
+
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
             if self.check(&TokenKind::RBrace) || self.is_eof() {
@@ -139,23 +151,162 @@ impl Parser {
                 (false, false)
             };
             self.expect(&TokenKind::Colon, "`:`")?;
-            let ty = self.parse_type()?;
-            let span = f_start.merge(ty.span);
-            fields.push(StructField {
-                name: field_name,
-                optional,
-                immutable,
-                ty,
-                span,
-            });
+
+            // Detect literal discriminant tag (`ok: true`, `ok: false`, `kind: "loading"`)
+            let tag_val = match self.peek().kind.clone() {
+                TokenKind::True => {
+                    self.advance();
+                    Some(TagValue::Bool(true))
+                }
+                TokenKind::False => {
+                    self.advance();
+                    Some(TagValue::Bool(false))
+                }
+                TokenKind::StringLit(s) => {
+                    self.advance();
+                    Some(TagValue::String(s))
+                }
+                _ => None,
+            };
+
+            if let Some(tv) = tag_val {
+                if union_tag.is_some() {
+                    return Err(ParseError {
+                        message: "union variant can only have one literal tag field".to_string(),
+                        span: f_start,
+                    });
+                }
+                union_tag = Some((field_name, tv));
+            } else {
+                let ty = self.parse_type()?;
+                let span = f_start.merge(ty.span);
+                union_fields.push((field_name.clone(), ty.clone()));
+                struct_fields.push(StructField {
+                    name: field_name,
+                    optional,
+                    immutable,
+                    ty,
+                    span,
+                });
+            }
             while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
         }
 
         let close = self.expect(&TokenKind::RBrace, "`}`")?;
-        Ok(TypeDecl {
+        if let Some((tag_field, tag_value)) = union_tag {
+            let mut variants = vec![UnionVariant {
+                tag_field,
+                tag_value,
+                fields: union_fields,
+                span: open.span.merge(close.span),
+            }];
+            loop {
+                self.skip_semis_before_pipe();
+                if !self.eat(&TokenKind::Pipe) {
+                    break;
+                }
+                variants.push(self.parse_union_variant()?);
+            }
+            let end_span = variants.last().map(|v| v.span).unwrap_or(close.span);
+            Ok(Item::UnionDecl(UnionDecl {
+                name,
+                variants,
+                span: kw.span.merge(end_span),
+            }))
+        } else {
+            Ok(Item::TypeDecl(TypeDecl {
+                name,
+                fields: struct_fields,
+                span: kw.span.merge(close.span),
+            }))
+        }
+    }
+
+    fn skip_semis_before_pipe(&mut self) {
+        let mut idx = self.pos;
+        while idx < self.tokens.len() && self.tokens[idx].kind == TokenKind::Semicolon {
+            idx += 1;
+        }
+        if idx < self.tokens.len() && self.tokens[idx].kind == TokenKind::Pipe {
+            self.pos = idx;
+        }
+    }
+
+    fn parse_union_variants(&mut self, kw_span: Span, name: String) -> Result<Item, ParseError> {
+        let mut variants = Vec::new();
+        variants.push(self.parse_union_variant()?);
+        loop {
+            self.skip_semis_before_pipe();
+            if !self.eat(&TokenKind::Pipe) {
+                break;
+            }
+            variants.push(self.parse_union_variant()?);
+        }
+        let end_span = variants.last().map(|v| v.span).unwrap_or(kw_span);
+        Ok(Item::UnionDecl(UnionDecl {
             name,
+            variants,
+            span: kw_span.merge(end_span),
+        }))
+    }
+
+    fn parse_union_variant(&mut self) -> Result<UnionVariant, ParseError> {
+        let open = self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut tag: Option<(String, TagValue)> = None;
+        let mut fields = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+            if self.check(&TokenKind::RBrace) || self.is_eof() {
+                break;
+            }
+            let (field_name, f_start) = self.expect_ident("variant field name")?;
+            self.expect(&TokenKind::Colon, "`:`")?;
+
+            let tag_val = match self.peek().kind.clone() {
+                TokenKind::True => {
+                    self.advance();
+                    Some(TagValue::Bool(true))
+                }
+                TokenKind::False => {
+                    self.advance();
+                    Some(TagValue::Bool(false))
+                }
+                TokenKind::StringLit(s) => {
+                    self.advance();
+                    Some(TagValue::String(s))
+                }
+                _ => None,
+            };
+
+            if let Some(tv) = tag_val {
+                if tag.is_some() {
+                    return Err(ParseError {
+                        message: "union variant can only have one literal tag field".to_string(),
+                        span: f_start,
+                    });
+                }
+                tag = Some((field_name, tv));
+            } else {
+                let ty = self.parse_type()?;
+                fields.push((field_name, ty));
+            }
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}`")?;
+        let Some((tag_field, tag_value)) = tag else {
+            return Err(ParseError {
+                message: "union variant must include a literal tag field (e.g. `ok: true` or `kind: \"ok\"`)".to_string(),
+                span: open.span.merge(close.span),
+            });
+        };
+
+        Ok(UnionVariant {
+            tag_field,
+            tag_value,
             fields,
-            span: kw.span.merge(close.span),
+            span: open.span.merge(close.span),
         })
     }
 
@@ -303,14 +454,26 @@ impl Parser {
             }
         };
 
-        // Support nullable suffix `T?`
-        while self.check(&TokenKind::Question) {
-            let q_tok = self.advance();
-            let span = ty.span.merge(q_tok.span);
-            ty = TypeExpr {
-                kind: TypeKind::Nullable(Box::new(ty)),
-                span,
-            };
+        // Support postfix array `T[]` and nullable `T?` suffixes
+        loop {
+            if self.check(&TokenKind::Question) {
+                let q_tok = self.advance();
+                let span = ty.span.merge(q_tok.span);
+                ty = TypeExpr {
+                    kind: TypeKind::Nullable(Box::new(ty)),
+                    span,
+                };
+            } else if self.check(&TokenKind::LBracket) {
+                self.advance();
+                let end_tok = self.expect(&TokenKind::RBracket, "`]`")?;
+                let span = ty.span.merge(end_tok.span);
+                ty = TypeExpr {
+                    kind: TypeKind::Array(Box::new(ty)),
+                    span,
+                };
+            } else {
+                break;
+            }
         }
 
         Ok(ty)
@@ -340,6 +503,7 @@ impl Parser {
             TokenKind::Return => self.parse_return(),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
+            TokenKind::For => self.parse_for(),
             _ => {
                 let expr = self.parse_expr(0)?;
                 if self.eat(&TokenKind::Eq) {
@@ -468,6 +632,151 @@ impl Parser {
             condition,
             body,
             span,
+        })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        self.expect(&TokenKind::LParen, "`(`")?;
+
+        // Check for `for (const x of arr)` / `for (let x of arr)`
+        if (self.check(&TokenKind::Const) || self.check(&TokenKind::Let))
+            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Ident(_)))
+            && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind), Some(TokenKind::Ident(s)) if s == "of")
+        {
+            let mutable = self.check(&TokenKind::Let);
+            self.advance(); // const / let
+            let (binding, _) = self.expect_ident("loop variable")?;
+            self.advance(); // `of`
+            let iterable = self.parse_expr(0)?;
+            self.expect(&TokenKind::RParen, "`)`")?;
+            let body = self.parse_block()?;
+            let span = kw.span.merge(body.span);
+            return Ok(Stmt::ForOf {
+                mutable,
+                binding,
+                iterable,
+                body,
+                span,
+            });
+        }
+
+        // Classic C-style: `for (init; cond; update) { ... }`
+        let init = if self.eat(&TokenKind::Semicolon) {
+            None
+        } else {
+            let s = self.parse_stmt()?;
+            Some(Box::new(s))
+        };
+        let condition = if self.eat(&TokenKind::Semicolon) {
+            None
+        } else {
+            let e = self.parse_expr(0)?;
+            self.expect(&TokenKind::Semicolon, "`;`")?;
+            Some(e)
+        };
+        let update = if self.check(&TokenKind::RParen) {
+            None
+        } else {
+            let expr = self.parse_expr(0)?;
+            if self.eat(&TokenKind::Eq) {
+                let value = self.parse_expr(0)?;
+                let span = expr.span.merge(value.span);
+                Some(Box::new(Stmt::Assign {
+                    target: expr,
+                    value,
+                    span,
+                }))
+            } else {
+                Some(Box::new(Stmt::Expr(expr)))
+            }
+        };
+        self.expect(&TokenKind::RParen, "`)`")?;
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Ok(Stmt::ForClassic {
+            init,
+            condition,
+            update,
+            body,
+            span,
+        })
+    }
+
+    fn parse_switch(&mut self, kw_span: Span) -> Result<Expr, ParseError> {
+        self.expect(&TokenKind::LParen, "`(`")?;
+        let subject = self.parse_expr(0)?;
+        self.expect(&TokenKind::RParen, "`)`")?;
+        self.expect(&TokenKind::LBrace, "`{`")?;
+
+        let mut arms = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+            if self.check(&TokenKind::RBrace) || self.is_eof() {
+                break;
+            }
+            let case_tok = self.expect(&TokenKind::Case, "`case`")?;
+            self.expect(&TokenKind::LBrace, "`{`")?;
+
+            let mut tag: Option<(String, TagValue)> = None;
+            let mut bindings = Vec::new();
+
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+                if self.check(&TokenKind::RBrace) || self.is_eof() {
+                    break;
+                }
+                let (field_name, f_start) = self.expect_ident("pattern field")?;
+                if self.eat(&TokenKind::Colon) {
+                    let tv = match self.advance().kind {
+                        TokenKind::True => TagValue::Bool(true),
+                        TokenKind::False => TagValue::Bool(false),
+                        TokenKind::StringLit(s) => TagValue::String(s),
+                        other => {
+                            return Err(ParseError {
+                                message: format!(
+                                    "expected literal tag (`true`, `false`, or string), found {:?}",
+                                    other
+                                ),
+                                span: f_start,
+                            });
+                        }
+                    };
+                    tag = Some((field_name, tv));
+                } else {
+                    bindings.push(field_name);
+                }
+                while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+            }
+
+            self.expect(&TokenKind::RBrace, "`}`")?;
+            let Some((tag_field, tag_value)) = tag else {
+                return Err(ParseError {
+                    message: "switch case pattern must include a literal tag field (e.g. `ok: true`)"
+                        .to_string(),
+                    span: case_tok.span,
+                });
+            };
+            self.expect(&TokenKind::Arrow, "`=>`")?;
+            let body = self.parse_expr(0)?;
+            let arm_span = case_tok.span.merge(body.span);
+            arms.push(SwitchArm {
+                tag_field,
+                tag_value,
+                bindings,
+                body,
+                span: arm_span,
+            });
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok(Expr {
+            kind: ExprKind::Switch {
+                subject: Box::new(subject),
+                arms,
+            },
+            span: kw_span.merge(close.span),
         })
     }
 
@@ -658,6 +967,7 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::Switch => self.parse_switch(tok.span),
             TokenKind::LParen => {
                 let expr = self.parse_expr(0)?;
                 self.expect(&TokenKind::RParen, "`)`")?;
@@ -973,5 +1283,70 @@ function int.double(self): int {
         };
         assert_eq!(m2.name, "double");
         assert_eq!(m2.receiver.as_ref().unwrap().kind, TypeKind::Int);
+    }
+
+    #[test]
+    fn parses_discriminated_union_and_switch() {
+        let src = r#"
+type ApiResult =
+  | { ok: true, value: string }
+  | { ok: false, error: string }
+
+function handle(res: ApiResult): string {
+  return switch (res) {
+    case { ok: true, value } => `OK: ${value}`,
+    case { ok: false, error } => `Error: ${error}`,
+  }
+}
+"#;
+        let program = parse(src).expect("should parse union and switch");
+        let Item::UnionDecl(u) = &program.items[0] else {
+            panic!("expected UnionDecl");
+        };
+        assert_eq!(u.name, "ApiResult");
+        assert_eq!(u.variants.len(), 2);
+        assert_eq!(u.variants[0].tag_value, TagValue::Bool(true));
+        assert_eq!(u.variants[1].tag_value, TagValue::Bool(false));
+
+        let Item::Function(f) = &program.items[1] else {
+            panic!("expected Function");
+        };
+        let Stmt::Return { value: Some(expr), .. } = &f.body.stmts[0] else {
+            panic!("expected return switch");
+        };
+        let ExprKind::Switch { arms, .. } = &expr.kind else {
+            panic!("expected Switch expr");
+        };
+        assert_eq!(arms.len(), 2);
+        assert_eq!(arms[0].bindings, vec!["value".to_string()]);
+        assert_eq!(arms[1].bindings, vec!["error".to_string()]);
+    }
+
+    #[test]
+    fn parses_array_type_and_for_loops() {
+        let src = r#"
+function main(): void {
+  const nums: int[] = [1, 2, 3]
+  for (const n of nums) {
+    println(n)
+  }
+  for (let i = 0; i < nums.length; i = i + 1) {
+    println(nums[i])
+  }
+}
+"#;
+        let program = parse(src).expect("should parse arrays and for loops");
+        let Item::Function(f) = &program.items[0] else {
+            panic!("expected Function");
+        };
+        assert!(matches!(
+            &f.body.stmts[0],
+            Stmt::VarDecl {
+                ty: Some(TypeExpr { kind: TypeKind::Array(_), .. }),
+                ..
+            }
+        ));
+        assert!(matches!(&f.body.stmts[1], Stmt::ForOf { binding, .. } if binding == "n"));
+        assert!(matches!(&f.body.stmts[2], Stmt::ForClassic { .. }));
     }
 }

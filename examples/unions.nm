@@ -1,0 +1,37 @@
+type ApiResult =
+  | { ok: true, value: string }
+  | { ok: false, error: string }
+
+type State =
+  | { kind: "loading" }
+  | { kind: "ready", count: int }
+  | { kind: "failed", message: string }
+
+function handleResult(res: ApiResult): string {
+  return switch (res) {
+    case { ok: true, value } => `OK: ${value}`,
+    case { ok: false, error } => `Error: ${error}`,
+  }
+}
+
+function describeState(s: State): string {
+  return switch (s) {
+    case { kind: "loading" } => "Loading...",
+    case { kind: "ready", count } => `Ready with ${count} item(s)`,
+    case { kind: "failed", message } => `Failed: ${message}`,
+  }
+}
+
+function main(): void {
+  const r1: ApiResult = { ok: true, value: "Nami ready" }
+  const r2: ApiResult = { ok: false, error: "timeout" }
+  println(handleResult(r1))
+  println(handleResult(r2))
+
+  const s1: State = { kind: "loading" }
+  const s2: State = { kind: "ready", count: 42 }
+  const s3: State = { kind: "failed", message: "network down" }
+  println(describeState(s1))
+  println(describeState(s2))
+  println(describeState(s3))
+}
