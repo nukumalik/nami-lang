@@ -1,0 +1,106 @@
+# Syntax & Types
+
+## Comments
+
+Nami supports C/TypeScript-style comments:
+
+```typescript
+// Single-line comment
+
+/* Multi-line
+   block comment */
+```
+
+## Optional Semicolons (Go-style ASI)
+
+Semicolons are optional in Nami. The lexer inserts semicolons deterministically at newlines (and `EOF`) when the previous token can end a statement:
+
+- Identifiers and literals (`IntLit`, `FloatLit`, `StringLit`, `TemplateEnd`, `true`, `false`, `null`)
+- Built-in type keywords (`int`, `float`, `bool`, `string`, `void`, `Error`) and postfix nullable `?`
+- `return`
+- Closing delimiters `)`, `]`, `}`
+
+### Multi-line Rules
+
+- **Operators and `.` must end the previous line** to continue an expression:
+  ```typescript
+  const total = a +
+    b
+  ```
+- **Opening `{` and `} else {` stay on the same line:**
+  ```typescript
+  if (ok) {
+    println("yes")
+  } else {
+    println("no")
+  }
+  ```
+- **Inside `(...)`, `[...]`, and `${...}`**, auto-semicolon insertion is suppressed so multi-line calls and array literals work cleanly without extra punctuation.
+- **Explicit `;` is always allowed** with no warning (for example, `let y = 1; y = y + 1`).
+
+## Built-in Primitive Types
+
+| Nami Type | C11 Representation | Notes |
+|---|---|---|
+| `int` | `int64_t` | 64-bit signed integer |
+| `float` | `double` | 64-bit IEEE 754 floating-point (no separate `double` type) |
+| `bool` | `bool` | Strictly `true` or `false` |
+| `string` | `const char*` | UTF-8 string literal or formatted string |
+| `void` | `void` | Functions returning no value |
+| `Error` | `nami_error_t` | Built-in error struct with `.message: string` |
+
+### No Implicit Coercion
+
+Mixed-type arithmetic and string coercion are compile-time errors:
+
+```typescript
+const bad = 1 + 2.5   // Type error: implicit conversion is not allowed
+const ok = toFloat(1) + 2.5 // Valid: explicit conversion
+```
+
+### Strict Booleans
+
+Logical operators (`!`, `&&`, `||`) and conditions (`if`, `while`, `for`) strictly require `bool`. There is no implicit truthiness in Nami.
+
+- `!flag` and `!!flag` are valid only when `flag: bool`.
+- To convert another type to `bool` explicitly, use `toBool(x)`. See [Type Conversions](07-type-conversions.md).
+
+## Variables: `const` vs `let`
+
+- **`const`** is **deeply immutable** by default — you cannot reassign the binding, mutate fields on a `const` struct, modify elements of a `const` array, or call a mutating method on a `const` variable.
+- **`let`** allows reassignment and mutation of non-`!` fields and array elements.
+- Type annotations are optional when the initializer type can be inferred (except `null`, object literals, and array literals which require target type context).
+
+```typescript
+const x = 10      // inferred as int, deeply immutable
+let count = 0     // inferred as int, mutable
+count = count + 1
+```
+
+## Strings & Template Interpolation
+
+Double-quoted strings (`"..."`) and plain backtick strings (`` `...` ``) produce plain string literals. Backtick strings containing `${expr}` perform type-checked interpolation:
+
+```typescript
+function describe(name: string, score: int): string {
+  return `Player ${name} scored ${score} (passed=${score >= 60})`
+}
+```
+
+Interpolated expressions must be `int`, `float`, `bool`, or `string` (nullable types like `int?` must be checked or coalesced first).
+
+Supported escapes in strings and template literals: `\n`, `\t`, `\r`, `\"`, `` \` ``, `\$`, `\\`.
+
+## Operators & Precedence
+
+From lowest to highest precedence:
+
+1. `??` (null-coalescing, right-associative)
+2. `||`
+3. `&&`
+4. `==`, `!=`
+5. `<`, `<=`, `>`, `>=`
+6. `+`, `-` (`+` also concatenates matching `string` operands in the type checker)
+7. `*`, `/`, `%`
+8. Unary `-`, `!`
+9. Postfix calls `(...)`, member access `.prop`, indexing `[expr]`
