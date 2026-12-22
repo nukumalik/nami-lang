@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
 mod diagnostics;
+mod fmt;
 
 use diagnostics::format_diagnostic;
 use nami_codegen_c::{emit_c, emit_c_tests};
@@ -20,7 +21,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage: nami <lex|parse|check|emit-c|build|run|test> [file.nm|dir] [-o <output>]"
+            "Usage: nami <lex|parse|check|emit-c|build|run|test|fmt|init> [file.nm|dir] [-o <output>|--check]"
         );
         process::exit(1);
     }
@@ -33,7 +34,7 @@ fn main() {
     };
     let path_buf = match explicit_path {
         Some(p) => p,
-        None if cmd == "test" => PathBuf::from("."),
+        None if matches!(cmd, "test" | "fmt" | "init") => PathBuf::from("."),
         None if matches!(cmd, "check" | "emit-c" | "build" | "run") => resolve_default_entry(),
         None => {
             eprintln!("Usage: nami {cmd} <file.nm>");
@@ -167,12 +168,98 @@ fn main() {
                 process::exit(1);
             }
         }
+        "fmt" => {
+            let check_only = rest_args.iter().any(|a| a == "--check");
+            let mut files = Vec::new();
+            if path.is_dir() {
+                collect_nm_files(path, &mut files);
+                files.sort();
+            } else {
+                files.push(path.to_path_buf());
+            }
+            let mut unformatted = 0usize;
+            for f in &files {
+                let src = read_source(f);
+                let formatted = fmt::format_source(&src);
+                if formatted != src {
+                    if check_only {
+                        eprintln!("Would reformat: {}", f.display());
+                        unformatted += 1;
+                    } else if let Err(err) = fs::write(f, formatted) {
+                        eprintln!("Error writing {}: {}", f.display(), err);
+                        process::exit(1);
+                    } else {
+                        println!("Formatted {}", f.display());
+                    }
+                }
+            }
+            if check_only && unformatted > 0 {
+                process::exit(1);
+            }
+        }
+        "init" => {
+            if let Err(err) = fs::create_dir_all(path) {
+                eprintln!("Error creating directory {}: {}", path.display(), err);
+                process::exit(1);
+            }
+            let proj_name = path
+                .canonicalize()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "nami-app".to_string());
+            let files: [(&str, String); 3] = [
+                (
+                    "main.nm",
+                    format!(
+                        "function greet(name: string): string {{\n  return `Hello, ${{name}}!`\n}}\n\nfunction main(): void {{\n  println(greet(\"{proj_name}\"))\n}}\n\ntest \"greet works\" {{\n  assertEq(greet(\"Nami\"), \"Hello, Nami!\")\n}}\n"
+                    ),
+                ),
+                (".gitignore", "/target\n*.out\n".to_string()),
+                (
+                    "README.md",
+                    format!(
+                        "# {proj_name}\n\n```bash\nnami run\nnami test\nnami fmt --check\n```\n"
+                    ),
+                ),
+            ];
+            for (name, content) in files {
+                let target = path.join(name);
+                if target.exists() {
+                    println!("Skipped existing {}", target.display());
+                    continue;
+                }
+                if let Err(err) = fs::write(&target, content) {
+                    eprintln!("Error writing {}: {}", target.display(), err);
+                    process::exit(1);
+                }
+                println!("Created {}", target.display());
+            }
+        }
         other => {
             eprintln!(
-                "Unknown command `{}`. Expected `lex`, `parse`, `check`, `emit-c`, `build`, `run`, or `test`.",
+                "Unknown command `{}`. Expected `lex`, `parse`, `check`, `emit-c`, `build`, `run`, `test`, `fmt`, or `init`.",
                 other
             );
             process::exit(1);
+        }
+    }
+}
+
+fn collect_nm_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if p.is_dir() {
+            if matches!(name_str.as_ref(), ".git" | "target" | "node_modules") {
+                continue;
+            }
+            collect_nm_files(&p, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("nm") {
+            out.push(p);
         }
     }
 }

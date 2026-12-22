@@ -228,7 +228,19 @@ impl TypeChecker {
             ExprKind::Null => Type::Null,
             ExprKind::Ident(name) => {
                 let Some(binding) = self.lookup(name).cloned() else {
-                    self.error(format!("undefined variable `{name}`"), expr.span);
+                    let suggestion = closest_match(
+                        name,
+                        self.scopes
+                            .iter()
+                            .flat_map(|s| s.bindings.keys().map(String::as_str)),
+                    );
+                    let msg = match suggestion {
+                        Some(hint) => {
+                            format!("undefined variable `{name}`\nhelp: did you mean `{hint}`?")
+                        }
+                        None => format!("undefined variable `{name}`"),
+                    };
+                    self.error(msg, expr.span);
                     return Type::Unknown;
                 };
                 if let Some(err_name) = &binding.guarded_by_err {
@@ -1166,7 +1178,20 @@ impl TypeChecker {
                     return Type::Void;
                 }
                 let Some(sig) = self.functions.get(fn_name).cloned() else {
-                    self.error(format!("undefined function `{fn_name}`"), callee.span);
+                    let builtins = [
+                        "toInt", "toFloat", "toString", "toBool", "assert", "assertEq",
+                    ];
+                    let suggestion = closest_match(
+                        fn_name,
+                        self.functions.keys().map(String::as_str).chain(builtins),
+                    );
+                    let msg = match suggestion {
+                        Some(hint) => {
+                            format!("undefined function `{fn_name}`\nhelp: did you mean `{hint}`?")
+                        }
+                        None => format!("undefined function `{fn_name}`"),
+                    };
+                    self.error(msg, callee.span);
                     return Type::Unknown;
                 };
                 if args.len() != sig.params.len() {

@@ -8,6 +8,7 @@ const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
 const BOLD_RED: &str = "\x1b[1;31m";
 const BOLD_BLUE: &str = "\x1b[1;34m";
+const BOLD_CYAN: &str = "\x1b[1;36m";
 
 pub fn should_use_color() -> bool {
     env::var_os("NO_COLOR").is_none() && io::stderr().is_terminal()
@@ -33,8 +34,18 @@ pub fn format_diagnostic_colored(
         }
     };
 
+    let (main_msg, inline_help) = match message.split_once("\nhelp: ") {
+        Some((m, h)) => (m, Some(h)),
+        None => (message, None),
+    };
+    let auto_help = if inline_help.is_none() {
+        infer_help_hint(main_msg)
+    } else {
+        None
+    };
+
     let header_label = paint(BOLD_RED, &format!("error[{kind}]"));
-    let header_msg = paint(BOLD, &format!(": {message}"));
+    let header_msg = paint(BOLD, &format!(": {main_msg}"));
     let arrow = paint(BOLD_BLUE, "-->");
     let mut out = format!(
         "{header_label}{header_msg}\n  {arrow} {}:{}:{}\n",
@@ -90,7 +101,33 @@ pub fn format_diagnostic_colored(
     out.push_str(&format!(" {gutter_pad} {pipe}\n"));
     out.push_str(&format!(" {line_num_styled} {pipe} {line_text}\n"));
     out.push_str(&format!(" {gutter_pad} {pipe} {marker_pad}{carets}\n"));
+    if let Some(help) = inline_help.or(auto_help) {
+        let label = paint(BOLD_CYAN, "help");
+        out.push_str(&format!(" {gutter_pad} = {label}: {help}\n"));
+    }
     out
+}
+
+fn infer_help_hint(msg: &str) -> Option<&'static str> {
+    if msg.contains("`int`") && msg.contains("`float`") {
+        return Some("convert explicitly using `toFloat(x)` or `toInt(x)`");
+    }
+    if msg.contains("cannot reassign `const`") {
+        return Some("declare the binding with `let` instead of `const`");
+    }
+    if msg.contains("cannot mutate") && msg.contains("`const`") {
+        return Some("declare the variable with `let` if it needs to be mutated");
+    }
+    if msg.contains("requires a nullable type") {
+        return Some("access fields directly with `.` instead of `?.`");
+    }
+    if msg.contains("cannot use `") && msg.contains("before checking error") {
+        return Some("handle the error first with `if (err != null) { return ...; }`");
+    }
+    if msg.contains("`weak` references are only supported for `ref type`") {
+        return Some("change the target declaration from `type` to `ref type`");
+    }
+    None
 }
 
 #[cfg(test)]
