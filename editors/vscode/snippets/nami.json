@@ -1,0 +1,49 @@
+{
+  "Main Function": {
+    "prefix": "main",
+    "body": [
+      "function main(): void {",
+      "  $0",
+      "}"
+    ],
+    "description": "Nami main entrypoint"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "function ${1:name}(${2:params}): ${3:void} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Nami function declaration"
+  },
+  "Test Block": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:description}\" {",
+      "  assertEq(${2:actual}, ${3:expected})",
+      "}"
+    ],
+    "description": "Nami unit test block"
+  },
+  "Ref Type": {
+    "prefix": "reftype",
+    "body": [
+      "ref type ${1:Node} = {",
+      "  ${2:value}: ${3:int},",
+      "  ${4:parent}?: weak ${1:Node}",
+      "}"
+    ],
+    "description": "ARC-managed reference type with weak parent link"
+  },
+  "Error Check": {
+    "prefix": "iferr",
+    "body": [
+      "if (${1:err} != null) {",
+      "  println(${1:err}.message)",
+      "  return",
+      "}"
+    ],
+    "description": "Go-style error guard with flow narrowing"
+  }
+}

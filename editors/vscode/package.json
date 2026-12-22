@@ -1,0 +1,50 @@
+{
+  "name": "nami-lang",
+  "publisher": "nami-lang",
+  "displayName": "Nami Language",
+  "description": "Syntax highlighting, snippets, and editor configuration for Nami (.nm).",
+  "version": "0.2.0",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "activationEvents": [
+    "onLanguage:nami"
+  ],
+  "main": "./extension.js",
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Nami",
+      "properties": {
+        "nami.executablePath": {
+          "type": "string",
+          "default": "nami",
+          "description": "Path to the `nami` CLI binary used for LSP (`nami lsp`)."
+        }
+      }
+    },
+    "languages": [
+      {
+        "id": "nami",
+        "aliases": ["Nami", "nami"],
+        "extensions": [".nm"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nami",
+        "scopeName": "source.nami",
+        "path": "./syntaxes/nami.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "nami",
+        "path": "./snippets/nami.json"
+      }
+    ]
+  }
+}

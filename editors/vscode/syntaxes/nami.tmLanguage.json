@@ -1,0 +1,98 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Nami",
+  "scopeName": "source.nami",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.nami", "match": "//.*$" },
+        { "name": "comment.block.nami", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.nami",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.nami", "match": "\\\\." }
+          ]
+        },
+        {
+          "name": "string.template.nami",
+          "begin": "`",
+          "end": "`",
+          "patterns": [
+            { "name": "constant.character.escape.nami", "match": "\\\\." },
+            {
+              "name": "meta.template.expression.nami",
+              "begin": "\\$\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.nami" } },
+              "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.nami" } },
+              "patterns": [{ "include": "$self" }]
+            }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.nami",
+          "match": "\\b(if|else|for|of|while|break|continue|return|switch|case|import|export|from|test)\\b"
+        },
+        {
+          "name": "keyword.declaration.nami",
+          "match": "\\b(const|let|function|type|ref|weak|interface)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.nami",
+          "match": "\\b(int|float|bool|string|void|Error|Map|JsonValue)\\b"
+        },
+        {
+          "name": "entity.name.type.nami",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        { "name": "constant.language.nami", "match": "\\b(true|false|null)\\b" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.nami", "match": "\\b\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b" }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.nami",
+          "match": "\\b([a-zA-Z_][A-Za-z0-9_]*)\\s*(?=\\()"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.nami", "match": "=>|\\?\\.|\\?\\?|==|!=|<=|>=|&&|\\|\\||[+\\-*/%=!<>?:|]" }
+      ]
+    }
+  }
+}

@@ -9,6 +9,7 @@ use std::{env, fs, process};
 
 mod diagnostics;
 mod fmt;
+mod lsp;
 
 use diagnostics::format_diagnostic;
 use nami_codegen_c::{emit_c, emit_c_tests};
@@ -21,12 +22,16 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage: nami <lex|parse|check|emit-c|build|run|test|fmt|init> [file.nm|dir] [-o <output>|--check]"
+            "Usage: nami <lex|parse|check|emit-c|build|run|test|fmt|init|lsp> [file.nm|dir] [-o <output>|--check]"
         );
         process::exit(1);
     }
 
     let cmd = args[1].as_str();
+    if cmd == "lsp" {
+        lsp::run_lsp_server();
+        return;
+    }
     let (explicit_path, rest_args) = if args.len() >= 3 && !args[2].starts_with('-') {
         (Some(PathBuf::from(&args[2])), &args[3..])
     } else {
