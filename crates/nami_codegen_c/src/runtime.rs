@@ -80,7 +80,12 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
-            "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} else {{ \n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} a->data = nd; a->cap = ncap; a->heap = true; }} {push_assign} }}"
+            "static inline void {arr_name}_reserve({arr_name}* a, int64_t need) {{ if (a->heap && a->cap >= need) return; if (need <= 0) return; int64_t ncap = need > 8 ? need : 8; if (a->heap) {{ {elem_c}* nd = ({elem_c}*)realloc(a->data, (size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} a->data = nd; a->cap = ncap; }} else {{ {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} a->data = nd; a->cap = ncap; a->heap = true;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline void {arr_name}_push({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; if (a->heap) {{ {elem_c}* nd = ({elem_c}*)realloc(a->data, (size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} a->data = nd; a->cap = ncap; }} else {{ {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} a->data = nd; a->cap = ncap; a->heap = true;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} }} {push_assign} }}"
         )
         .unwrap();
         if !opt_c.is_empty() {

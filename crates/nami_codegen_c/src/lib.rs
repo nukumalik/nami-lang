@@ -396,6 +396,11 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
+            "static inline nami_str_t nami_i64_to_str(int64_t v) {{ char tmp[24]; uint64_t u = (v < 0) ? ((uint64_t)(-(v + 1)) + UINT64_C(1)) : (uint64_t)v; char* p = tmp + sizeof(tmp); do {{ *--p = (char)('0' + (u % 10)); u /= 10; }} while (u != 0); if (v < 0) *--p = '-'; size_t len = (size_t)((tmp + sizeof(tmp)) - p); char* buf = NULL; nami_str_t res = nami_str_alloc(len + 1, &buf); if (buf) {{ memcpy(buf, p, len); buf[len] = '\\0'; }} return res; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
             "static inline int64_t nami_div_i64(int64_t a, int64_t b) {{ if (b == 0) {{ fprintf(stderr, \"panic: division by zero\\n\"); exit(1); }} if (a == INT64_MIN && b == -1) {{ fprintf(stderr, \"panic: integer overflow\\n\"); exit(1); }} return a / b; }}"
         )
         .unwrap();

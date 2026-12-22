@@ -217,16 +217,18 @@ static inline void nami_jbuf_reserve(nami_jbuf_t* b, size_t extra) {
 }
 
 static inline void nami_jbuf_push(nami_jbuf_t* b, char ch) {
-    nami_jbuf_reserve(b, 1);
+    if (b->len + 1 >= b->cap) {
+        nami_jbuf_reserve(b, 1);
+    }
     b->data[b->len++] = ch;
-    b->data[b->len] = '\0';
 }
 
 static inline void nami_jbuf_append_mem(nami_jbuf_t* b, const char* s, size_t n) {
-    nami_jbuf_reserve(b, n);
+    if (b->len + n + 1 > b->cap) {
+        nami_jbuf_reserve(b, n);
+    }
     memcpy(b->data + b->len, s, n);
     b->len += n;
-    b->data[b->len] = '\0';
 }
 
 static inline void nami_jbuf_append_cstr(nami_jbuf_t* b, const char* s) {

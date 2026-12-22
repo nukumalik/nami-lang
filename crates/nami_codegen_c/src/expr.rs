@@ -5,9 +5,138 @@ impl CGenerator {
         &mut self,
         parts: &[TemplatePart],
     ) -> Result<(String, Vec<String>), CodegenError> {
+        let mut temps = Vec::new();
+        let has_expr = parts.iter().any(|p| matches!(p, TemplatePart::Expr(_)));
+        let all_fast = has_expr
+            && parts.iter().all(|p| match p {
+                TemplatePart::Literal(_) => true,
+                TemplatePart::Expr(e) => {
+                    matches!(self.infer_expr(e), Type::String | Type::Int | Type::Bool)
+                }
+            });
+        if all_fast {
+            // Fast single-allocation template interpolation (zero `vsnprintf` overhead).
+            let mut segs: Vec<(String, String)> = Vec::with_capacity(parts.len());
+            for part in parts {
+                match part {
+                    TemplatePart::Literal(lit) => {
+                        if !lit.is_empty() {
+                            let esc = escape_c_string(lit);
+                            segs.push((esc, format!("(size_t){}", lit.len())));
+                        }
+                    }
+                    TemplatePart::Expr(inner) => {
+                        let ty = self.infer_expr(inner);
+                        let expr_c = self.emit_expr(inner)?;
+                        match ty {
+                            Type::String => {
+                                let ptr_expr = if is_borrowed_expr(inner)
+                                    || matches!(inner.kind, ExprKind::String(_))
+                                {
+                                    format!("({expr_c}).ptr")
+                                } else {
+                                    let tmp = self.next_tmp("tstr");
+                                    self.write_indent();
+                                    writeln!(self.out, "const nami_str_t {tmp} = {expr_c};")
+                                        .unwrap();
+                                    temps.push(tmp.clone());
+                                    format!("{tmp}.ptr")
+                                };
+                                let lp = self.next_tmp("tp");
+                                let ll = self.next_tmp("tl");
+                                self.write_indent();
+                                writeln!(self.out, "const char* {lp} = {ptr_expr};").unwrap();
+                                self.write_indent();
+                                writeln!(self.out, "const size_t {ll} = strlen({lp});").unwrap();
+                                segs.push((lp, ll));
+                            }
+                            Type::Int => {
+                                let ibuf = self.next_tmp("tib");
+                                let ip = self.next_tmp("tip");
+                                let il = self.next_tmp("til");
+                                let iv = self.next_tmp("tiv");
+                                self.write_indent();
+                                writeln!(self.out, "char {ibuf}[24];").unwrap();
+                                self.write_indent();
+                                writeln!(self.out, "const int64_t {iv} = {expr_c};").unwrap();
+                                self.write_indent();
+                                writeln!(
+                                    self.out,
+                                    "uint64_t {iv}_u = ({iv} < 0) ? ((uint64_t)(-({iv} + 1)) + UINT64_C(1)) : (uint64_t){iv};"
+                                )
+                                .unwrap();
+                                self.write_indent();
+                                writeln!(
+                                    self.out,
+                                    "char* {ip} = {ibuf} + sizeof({ibuf}); do {{ *--{ip} = (char)('0' + ({iv}_u % 10)); {iv}_u /= 10; }} while ({iv}_u != 0); if ({iv} < 0) *--{ip} = '-';"
+                                )
+                                .unwrap();
+                                self.write_indent();
+                                writeln!(
+                                    self.out,
+                                    "const size_t {il} = (size_t)(({ibuf} + sizeof({ibuf})) - {ip});"
+                                )
+                                .unwrap();
+                                segs.push((ip, il));
+                            }
+                            Type::Bool => {
+                                let bp = self.next_tmp("tbp");
+                                let bl = self.next_tmp("tbl");
+                                self.write_indent();
+                                writeln!(
+                                    self.out,
+                                    "const char* {bp} = ({expr_c}) ? \"true\" : \"false\";"
+                                )
+                                .unwrap();
+                                self.write_indent();
+                                writeln!(self.out, "const size_t {bl} = ({bp}[0] == 't') ? 4 : 5;")
+                                    .unwrap();
+                                segs.push((bp, bl));
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+            let total_expr = segs
+                .iter()
+                .map(|(_, l)| l.as_str())
+                .collect::<Vec<_>>()
+                .join(" + ");
+            let res_var = self.next_tmp("tpl");
+            let buf_var = self.next_tmp("tbuf");
+            let cur_var = self.next_tmp("tcur");
+            self.write_indent();
+            writeln!(self.out, "char* {buf_var} = NULL;").unwrap();
+            self.write_indent();
+            writeln!(
+                self.out,
+                "const nami_str_t {res_var} = nami_str_alloc({total_expr} + 1, &{buf_var});"
+            )
+            .unwrap();
+            self.write_indent();
+            writeln!(self.out, "if ({buf_var}) {{").unwrap();
+            self.indent += 1;
+            self.write_indent();
+            writeln!(self.out, "char* {cur_var} = {buf_var};").unwrap();
+            for (ptr, len) in &segs {
+                self.write_indent();
+                writeln!(
+                    self.out,
+                    "memcpy({cur_var}, {ptr}, {len}); {cur_var} += {len};"
+                )
+                .unwrap();
+            }
+            self.write_indent();
+            writeln!(self.out, "*{cur_var} = '\\0';").unwrap();
+            self.indent -= 1;
+            self.write_indent();
+            writeln!(self.out, "}}").unwrap();
+            return Ok((res_var, temps));
+        }
+
         let mut fmt_buf = String::new();
         let mut args = Vec::new();
-        let mut temps = Vec::new();
         for part in parts {
             match part {
                 TemplatePart::Literal(lit) => {
@@ -577,6 +706,12 @@ impl CGenerator {
                     ));
                 }
                 if *op == BinaryOp::Div && lt == Type::Int && rt == Type::Int {
+                    if let ExprKind::Int(k) = right.kind
+                        && k != 0
+                        && k != -1
+                    {
+                        return Ok(format!("({} / INT64_C({k}))", self.emit_expr(left)?));
+                    }
                     return Ok(format!(
                         "nami_div_i64({}, {})",
                         self.emit_expr(left)?,
@@ -584,6 +719,12 @@ impl CGenerator {
                     ));
                 }
                 if *op == BinaryOp::Mod && lt == Type::Int && rt == Type::Int {
+                    if let ExprKind::Int(k) = right.kind
+                        && k != 0
+                        && k != -1
+                    {
+                        return Ok(format!("({} % INT64_C({k}))", self.emit_expr(left)?));
+                    }
                     return Ok(format!(
                         "nami_mod_i64({}, {})",
                         self.emit_expr(left)?,
@@ -815,7 +956,7 @@ impl CGenerator {
                         "toString" => {
                             let arg_c = self.emit_expr(&args[0])?;
                             return match arg_ty {
-                                Type::Int => Ok(format!("nami_format(\"%\" PRId64, {arg_c})")),
+                                Type::Int => Ok(format!("nami_i64_to_str({arg_c})")),
                                 Type::Float => Ok(format!("nami_format(\"%g\", {arg_c})")),
                                 Type::Bool => {
                                     Ok(format!("nami_str_lit(({arg_c}) ? \"true\" : \"false\")"))

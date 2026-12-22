@@ -41,6 +41,8 @@ impl CGenerator {
                 )
                 .unwrap();
                 self.write_indent();
+                writeln!(self.out, "{arr_c}_reserve(&{name}, {obj_c}.length);").unwrap();
+                self.write_indent();
                 writeln!(
                     self.out,
                     "for (int64_t {idx_tmp} = 0; {idx_tmp} < {obj_c}.length; {idx_tmp}++) {{"
@@ -87,6 +89,8 @@ impl CGenerator {
                     "{arr_c} {name} = ({arr_c}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }};"
                 )
                 .unwrap();
+                self.write_indent();
+                writeln!(self.out, "{arr_c}_reserve(&{name}, {obj_c}.length);").unwrap();
                 self.write_indent();
                 writeln!(
                     self.out,

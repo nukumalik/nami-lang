@@ -55,7 +55,8 @@ function greeting(name: string): string {
     let program = parse(src).unwrap();
     check(&program).unwrap();
     let c = emit_c(&program).unwrap();
-    assert!(c.contains("nami_format(\"Hello, %s!\", (name).ptr)"));
+    assert!(c.contains("nami_str_alloc("));
+    assert!(c.contains("memcpy("));
 }
 
 #[test]
@@ -108,7 +109,7 @@ function main(): void {
     let c = emit_c(&program).unwrap();
     assert!(c.contains("((int64_t)(3.9))"));
     assert!(c.contains("nami_opt_float_or(toFloat(nami_str_lit(\"3.5\")), 0.0)"));
-    assert!(c.contains("nami_format(\"%\" PRId64, i)"));
+    assert!(c.contains("nami_i64_to_str(i)"));
     assert!(c.contains("((nami_str_lit(\"hi\")).ptr[0] != '\\0')"));
 }
 

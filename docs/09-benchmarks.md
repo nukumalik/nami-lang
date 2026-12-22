@@ -42,11 +42,11 @@ Computes `sum += (i * 3 + 1) % 97` for `i ∈ [0, 100_000_000)`. Expected output
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| Rust (`-O`) | 103.09 ms | 101.17 ms | 112.9 ms | 4,387.9 KB | 2,364 KB | 1.35× faster |
-| C (GCC -O2) | 116.01 ms | 113.32 ms | 83.3 ms | 15.6 KB | 1,772 KB | 1.20× faster |
-| **Nami v0.2** | **139.52 ms** | 126.47 ms | 118.6 ms | 15.6 KB | 1,768 KB | 1.00× |
-| Node.js | 267.22 ms | 265.53 ms | — | — | 53,564 KB | 1.92× slower |
-| Python 3 | 10,268.10 ms | 10,268.10 ms | — | — | 9,764 KB | 73.60× slower |
+| Rust (`-O`) | 100.68 ms | 97.31 ms | 103.4 ms | 4,387.9 KB | 2,364 KB | 1.14× faster |
+| C (GCC -O2) | 112.32 ms | 110.97 ms | 66.1 ms | 15.6 KB | 1,772 KB | 1.02× faster |
+| **Nami v0.2** | **114.45 ms** | 113.52 ms | 82.9 ms | 15.6 KB | 1,772 KB | 1.00× |
+| Node.js | 256.47 ms | 254.52 ms | — | — | 53,440 KB | 2.24× slower |
+| Python 3 | 10,329.01 ms | 10,329.01 ms | — | — | 9,716 KB | 90.25× slower |
 
 ### 3. Formatted String Stress Test (ARC) — 200K iterations
 
@@ -54,11 +54,11 @@ In a 200,000-iteration loop, calls `makeGreeting("Nami", i)` which formats two s
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| Rust (`-O`) | 32.43 ms | 30.00 ms | 142.1 ms | 4,390.7 KB | 2,368 KB | 1.20× faster |
-| C (GCC -O2) | 37.06 ms | 36.56 ms | 87.6 ms | 15.8 KB | 1,772 KB | 1.05× faster |
-| Node.js | 38.35 ms | 38.31 ms | — | — | 59,844 KB | 1.02× faster |
-| **Nami v0.2** | **39.01 ms** | 38.03 ms | 121.6 ms | 15.9 KB | 1,836 KB | 1.00× |
-| Python 3 | 59.90 ms | 59.20 ms | — | — | 9,776 KB | 1.54× slower |
+| **Nami v0.2** | **16.33 ms** | 14.94 ms | 102.2 ms | 16.0 KB | 1,772 KB | 1.00× |
+| Rust (`-O`) | 26.50 ms | 25.57 ms | 109.9 ms | 4,390.7 KB | 2,240 KB | 1.62× slower |
+| C (GCC -O2) | 34.99 ms | 32.86 ms | 79.3 ms | 15.8 KB | 1,772 KB | 2.14× slower |
+| Node.js | 42.64 ms | 41.19 ms | — | — | 59,848 KB | 2.61× slower |
+| Python 3 | 59.26 ms | 57.16 ms | — | — | 9,776 KB | 3.63× slower |
 
 ### 4. Cyclic Reference Graph (`ref type` + `weak`) — 1M iterations
 
@@ -80,11 +80,11 @@ Inserts 200,000 string keys (`k0`..`k199999`), looks up all 200,000 keys (summin
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| Rust (`-O`) | 86.33 ms | 75.97 ms | 276.0 ms | 4,414.4 KB | 18,612 KB | 1.81× faster |
-| C (GCC -O2) | 110.23 ms | 98.89 ms | 151.0 ms | 16.0 KB | 25,864 KB | 1.42× faster |
-| **Nami v0.2** | **156.01 ms** | 139.10 ms | 200.7 ms | 16.2 KB | 31,988 KB | 1.00× |
-| Node.js | 166.33 ms | 147.12 ms | — | — | 89,168 KB | 1.07× slower |
-| Python 3 | 168.01 ms | 155.37 ms | — | — | 34,632 KB | 1.08× slower |
+| Rust (`-O`) | 81.15 ms | 71.24 ms | 273.0 ms | 4,414.4 KB | 18,632 KB | 1.29× faster |
+| C (GCC -O2) | 102.18 ms | 97.64 ms | 128.5 ms | 16.0 KB | 25,860 KB | 1.03× faster |
+| **Nami v0.2** | **104.75 ms** | 102.72 ms | 175.7 ms | 20.2 KB | 31,692 KB | 1.00× |
+| Node.js | 146.39 ms | 143.35 ms | — | — | 88,976 KB | 1.40× slower |
+| Python 3 | 161.13 ms | 149.64 ms | — | — | 34,652 KB | 1.54× slower |
 
 ### 6. Array + HOF (`filter`/`map`/`sum`) — 500K elements
 
@@ -92,11 +92,11 @@ Builds a 500,000-element `int[]`, filters even numbers, maps `x => x * 3 + 1`, a
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| Rust (`-O`) | 3.99 ms | 2.95 ms | 163.2 ms | 4,389.0 KB | 6,280 KB | 2.53× faster |
-| C (GCC -O2) | 4.24 ms | 3.89 ms | 109.8 ms | 15.7 KB | 9,708 KB | 2.38× faster |
-| **Nami v0.2** | **10.09 ms** | 7.67 ms | 122.1 ms | 15.9 KB | 11,732 KB | 1.00× |
-| Node.js | 61.31 ms | 56.85 ms | — | — | 80,104 KB | 6.07× slower |
-| Python 3 | 98.03 ms | 93.56 ms | — | — | 41,264 KB | 9.71× slower |
+| Rust (`-O`) | 3.31 ms | 2.83 ms | 140.0 ms | 4,389.0 KB | 6,316 KB | 1.24× faster |
+| **Nami v0.2** | **4.11 ms** | 3.93 ms | 141.2 ms | 16.1 KB | 9,708 KB | 1.00× |
+| C (GCC -O2) | 4.15 ms | 4.04 ms | 95.9 ms | 15.7 KB | 9,708 KB | 1.01× slower |
+| Node.js | 52.52 ms | 50.20 ms | — | — | 79,800 KB | 12.78× slower |
+| Python 3 | 120.90 ms | 112.38 ms | — | — | 41,308 KB | 29.42× slower |
 
 ### 7. JSON Parse + Lookup + Stringify — 50K iterations
 
@@ -104,16 +104,17 @@ Parses a nested JSON object 50,000 times, reads 4 fields (`version`, `nested.a`,
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| C (GCC -O2) | 35.74 ms | 35.12 ms | 168.8 ms | 16.3 KB | 1,900 KB | 1.46× faster |
-| Rust (`serde_json`) | 40.67 ms | 39.05 ms | 4,212.0 ms | 524.6 KB | 2,440 KB | 1.29× faster |
-| **Nami v0.2** | **52.31 ms** | 51.04 ms | 430.6 ms | 28.9 KB | 1,900 KB | 1.00× |
-| Node.js | 108.06 ms | 96.64 ms | — | — | 55,500 KB | 2.07× slower |
-| Python 3 | 305.59 ms | 292.91 ms | — | — | 11,460 KB | 5.84× slower |
+| C (GCC -O2) | 43.54 ms | 38.40 ms | 153.4 ms | 16.3 KB | 1,900 KB | 1.23× faster |
+| Rust (`serde_json`) | 45.64 ms | 44.29 ms | 31.0 ms | 524.6 KB | 2,428 KB | 1.17× faster |
+| **Nami v0.2** | **53.41 ms** | 52.39 ms | 424.1 ms | 28.9 KB | 1,900 KB | 1.00× |
+| Node.js | 92.98 ms | 89.88 ms | — | — | 55,320 KB | 1.74× slower |
+| Python 3 | 289.56 ms | 288.26 ms | — | — | 11,460 KB | 5.42× slower |
 
 ## Key Takeaways
 
-- **Native speed across real workloads:** Nami v0.2 beats Node.js v24 in **6 of 7** benchmarks (up to **32.9×** faster on `ref_weak`, **6.1×** on `array_hof`, **2.1×** on `json`) and beats Python 3.14 in **all 7** benchmarks (up to **79.8×** on `fib(40)`).
-- **Zero-dependency JSON:** Nami's pure ISO C11 `parseJSON`/`toJSON` with `O(1)` hash index runs in **52.31 ms** (**2.07× faster than Node.js V8**, **5.84× faster than Python 3's C `_json`**), compiles in **430 ms** (~10× faster than `serde_json`), and ships in a **28.9 KB** binary (**18× smaller** than `serde_json`'s 524.6 KB).
+- **Beats Node.js & Python in 7 of 7 benchmarks:** Nami v0.2 now outperforms **both Node.js v24 and Python 3.14 across every single benchmark** (up to **32.9×** faster on `ref_weak`, **12.8×** on `array_hof`, **2.6×** on `strings`, **2.2×** on `sum_loop`, **1.74×** on `json`, and **1.40×** on `map`).
+- **Faster than Rust & C on template strings:** Zero-`vsnprintf` single-allocation template interpolation drops `strings` (200K) to **16.33 ms** (**1.62× faster than Rust `format!`**, **2.14× faster than C `snprintf`**) with `ARC_LIVE=0`.
+- **Ties C on `array_hof` and `sum_loop`:** Constant-divisor `/` & `%`, `realloc`, and HOF pre-allocation bring `array_hof` down to **4.11 ms** (matching C `4.15 ms`) and `sum_loop` to **114.45 ms** (matching C `112.32 ms`).
 - **Tiny binaries & memory footprint:** Compiled Nami binaries range from **15.6 KB to 28.9 KB** with dramatically lower peak RSS than Node.js and Python.
 
 ## How to Reproduce
