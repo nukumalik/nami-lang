@@ -255,14 +255,98 @@ impl TypeChecker {
                 return_type: Type::Void,
             },
         );
+        functions.insert(
+            "parseJSON".to_string(),
+            FnSig {
+                params: vec![Type::String],
+                return_type: Type::Tuple(vec![
+                    Type::Named("JsonValue".to_string()),
+                    Type::Nullable(Box::new(Type::Error)),
+                ]),
+            },
+        );
+        functions.insert(
+            "toJSON".to_string(),
+            FnSig {
+                params: vec![Type::Named("JsonValue".to_string())],
+                return_type: Type::String,
+            },
+        );
+        functions.insert(
+            "env".to_string(),
+            FnSig {
+                params: vec![Type::String],
+                return_type: Type::Nullable(Box::new(Type::String)),
+            },
+        );
+        functions.insert(
+            "fileExists".to_string(),
+            FnSig {
+                params: vec![Type::String],
+                return_type: Type::Bool,
+            },
+        );
+        functions.insert(
+            "removeFile".to_string(),
+            FnSig {
+                params: vec![Type::String],
+                return_type: Type::Tuple(vec![
+                    Type::Bool,
+                    Type::Nullable(Box::new(Type::Error)),
+                ]),
+            },
+        );
+        functions.insert(
+            "cwd".to_string(),
+            FnSig {
+                params: vec![],
+                return_type: Type::Tuple(vec![
+                    Type::String,
+                    Type::Nullable(Box::new(Type::Error)),
+                ]),
+            },
+        );
+
+        let mut structs = HashMap::new();
+        structs.insert(
+            "JsonValue".to_string(),
+            vec![StructFieldInfo {
+                name: "length".to_string(),
+                ty: Type::Int,
+                immutable: true,
+            }],
+        );
+        let mut ref_types = HashSet::new();
+        ref_types.insert("JsonValue".to_string());
+
+        let mut methods = HashMap::new();
+        let jv = Type::Named("JsonValue".to_string());
+        for (name, params, return_type) in [
+            ("isNull", vec![], Type::Bool),
+            ("asBool", vec![], Type::Nullable(Box::new(Type::Bool))),
+            ("asInt", vec![], Type::Nullable(Box::new(Type::Int))),
+            ("asFloat", vec![], Type::Nullable(Box::new(Type::Float))),
+            ("asString", vec![], Type::Nullable(Box::new(Type::String))),
+            ("get", vec![Type::String], Type::Nullable(Box::new(jv.clone()))),
+            ("at", vec![Type::Int], Type::Nullable(Box::new(jv.clone()))),
+        ] {
+            methods.insert(
+                ("JsonValue".to_string(), name.to_string()),
+                MethodSig {
+                    params,
+                    return_type,
+                    is_mutating: false,
+                },
+            );
+        }
 
         Self {
-            structs: HashMap::new(),
-            ref_types: HashSet::new(),
+            structs,
+            ref_types,
             unions: HashMap::new(),
             interfaces: HashMap::new(),
             functions,
-            methods: HashMap::new(),
+            methods,
             scopes: Vec::new(),
             current_return: Type::Void,
             loop_depth: 0,
@@ -3529,5 +3613,33 @@ function main(): void {
                 .any(|e| e.message.contains("`weak` references are only supported for `ref type`")),
             "unexpected errors: {errs:?}"
         );
+    }
+
+    #[test]
+    fn checks_json_builtins() {
+        let src = r#"
+function main(): void {
+  const [doc, err] = parseJSON("{\"name\":\"Nami\",\"ok\":true,\"scores\":[1,2,3]}")
+  if (err != null) {
+    println(err.message)
+    exit(1)
+  }
+  const name = doc.get("name")
+  if (name != null) {
+    println(name.asString() ?? "unknown")
+  }
+  const scores = doc.get("scores")
+  if (scores != null) {
+    println(scores.length)
+    const first = scores.at(0)
+    if (first != null) {
+      println(first.asInt() ?? -1)
+    }
+  }
+  println(toJSON(doc))
+}
+"#;
+        let program = parse(src).unwrap();
+        assert!(check(&program).is_ok(), "{:?}", check(&program));
     }
 }

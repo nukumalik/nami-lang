@@ -1,6 +1,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
 
+mod json_runtime;
+
 use nami_parser::ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, Item, Program, Stmt,
     SwitchArm, TagValue, TemplatePart, UnaryOp,
@@ -127,6 +129,63 @@ impl CGenerator {
             Type::Array(Box::new(Type::String)),
         );
         self.fn_returns.insert("exit".to_string(), Type::Void);
+        self.fn_returns.insert(
+            "parseJSON".to_string(),
+            Type::Tuple(vec![
+                Type::Named("JsonValue".to_string()),
+                Type::Nullable(Box::new(Type::Error)),
+            ]),
+        );
+        self.fn_returns.insert("toJSON".to_string(), Type::String);
+        self.fn_returns
+            .insert("env".to_string(), Type::Nullable(Box::new(Type::String)));
+        self.fn_returns.insert("fileExists".to_string(), Type::Bool);
+        self.fn_returns.insert(
+            "removeFile".to_string(),
+            Type::Tuple(vec![
+                Type::Bool,
+                Type::Nullable(Box::new(Type::Error)),
+            ]),
+        );
+        self.fn_returns.insert(
+            "cwd".to_string(),
+            Type::Tuple(vec![
+                Type::String,
+                Type::Nullable(Box::new(Type::Error)),
+            ]),
+        );
+        self.ref_types.insert("JsonValue".to_string());
+        self.structs.insert(
+            "JsonValue".to_string(),
+            vec![("length".to_string(), Type::Int)],
+        );
+        let jv_ty = Type::Named("JsonValue".to_string());
+        self.method_returns
+            .insert(("JsonValue".to_string(), "isNull".to_string()), Type::Bool);
+        self.method_returns.insert(
+            ("JsonValue".to_string(), "asBool".to_string()),
+            Type::Nullable(Box::new(Type::Bool)),
+        );
+        self.method_returns.insert(
+            ("JsonValue".to_string(), "asInt".to_string()),
+            Type::Nullable(Box::new(Type::Int)),
+        );
+        self.method_returns.insert(
+            ("JsonValue".to_string(), "asFloat".to_string()),
+            Type::Nullable(Box::new(Type::Float)),
+        );
+        self.method_returns.insert(
+            ("JsonValue".to_string(), "asString".to_string()),
+            Type::Nullable(Box::new(Type::String)),
+        );
+        self.method_returns.insert(
+            ("JsonValue".to_string(), "get".to_string()),
+            Type::Nullable(Box::new(jv_ty.clone())),
+        );
+        self.method_returns.insert(
+            ("JsonValue".to_string(), "at".to_string()),
+            Type::Nullable(Box::new(jv_ty)),
+        );
 
         let mut tuple_types: BTreeSet<String> = BTreeSet::new();
         let mut tuple_defs: Vec<(String, Vec<Type>)> = Vec::new();
@@ -378,6 +437,11 @@ impl CGenerator {
         let mut uses_write_file = false;
         let mut uses_args = false;
         let mut uses_split = false;
+        let mut uses_json = false;
+        let mut uses_env = false;
+        let mut uses_file_exists = false;
+        let mut uses_remove_file = false;
+        let mut uses_cwd = false;
         for item in &program.items {
             if let Item::Function(func) = item {
                 let s = format!("{:?}", func.body);
@@ -393,9 +457,24 @@ impl CGenerator {
                 if s.contains("\"split\"") {
                     uses_split = true;
                 }
+                if s.contains("\"parseJSON\"") || s.contains("\"toJSON\"") {
+                    uses_json = true;
+                }
+                if s.contains("\"env\"") {
+                    uses_env = true;
+                }
+                if s.contains("\"fileExists\"") {
+                    uses_file_exists = true;
+                }
+                if s.contains("\"removeFile\"") {
+                    uses_remove_file = true;
+                }
+                if s.contains("\"cwd\"") {
+                    uses_cwd = true;
+                }
             }
         }
-        if uses_read_file {
+        if uses_read_file || uses_cwd {
             let t_ty = Type::Tuple(vec![
                 Type::String,
                 Type::Nullable(Box::new(Type::Error)),
@@ -408,7 +487,7 @@ impl CGenerator {
                 ));
             }
         }
-        if uses_write_file {
+        if uses_write_file || uses_remove_file {
             let t_ty = Type::Tuple(vec![
                 Type::Bool,
                 Type::Nullable(Box::new(Type::Error)),
@@ -427,6 +506,38 @@ impl CGenerator {
             if array_types.insert(a_name.clone()) {
                 array_defs.push((a_name, Type::String));
             }
+        }
+        if uses_json {
+            let t_ty = Type::Tuple(vec![
+                Type::Named("JsonValue".to_string()),
+                Type::Nullable(Box::new(Type::Error)),
+            ]);
+            let t_name = c_type_name(&t_ty)?;
+            if tuple_types.insert(t_name.clone()) {
+                tuple_defs.push((
+                    t_name,
+                    vec![
+                        Type::Named("JsonValue".to_string()),
+                        Type::Nullable(Box::new(Type::Error)),
+                    ],
+                ));
+            }
+            writeln!(self.out, "typedef struct nami_json_box_s nami_json_box_t;").unwrap();
+            writeln!(self.out, "typedef nami_json_box_t* JsonValue;").unwrap();
+            writeln!(
+                self.out,
+                "typedef struct {{ bool has_value; JsonValue value; }} nami_opt_JsonValue_t;"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "struct nami_json_box_s {{ int64_t rc; int tag; int64_t length; union {{ bool b; int64_t i; double f; nami_str_t s; struct {{ JsonValue* items; int64_t cap; }} arr; struct {{ nami_str_t* keys; JsonValue* vals; int64_t cap; }} obj; }} data; }};"
+            )
+            .unwrap();
+            writeln!(self.out, "static inline JsonValue JsonValue_retain(JsonValue v);").unwrap();
+            writeln!(self.out, "static inline void JsonValue_release(JsonValue* p);").unwrap();
+            writeln!(self.out, "static inline nami_opt_JsonValue_t nami_opt_JsonValue_t_retain(nami_opt_JsonValue_t o);").unwrap();
+            writeln!(self.out, "static inline void nami_opt_JsonValue_t_release(nami_opt_JsonValue_t* o);").unwrap();
         }
 
         // Emit tuple definitions
@@ -685,6 +796,9 @@ impl CGenerator {
             self.emit_map_runtime_helpers(map_name, key_ty, val_ty)?;
         }
         // Phase 4: emit recursive retain/release helpers for error, tuples, structs, unions, and optionals
+        if uses_json {
+            self.out.push_str(json_runtime::JSON_RUNTIME_C);
+        }
         self.emit_composite_arc_helpers(
             &tuple_defs,
             &struct_order,
@@ -821,6 +935,41 @@ impl CGenerator {
             writeln!(
                 self.out,
                 "static inline nami_arr_string_t args(void) {{ nami_arr_string_t out = (nami_arr_string_t){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; for (int i = 0; i < nami_argc; i++) {{ nami_arr_string_t_push(&out, nami_str_lit(nami_argv[i])); }} return out; }}"
+            )
+            .unwrap();
+        }
+        if uses_env {
+            writeln!(
+                self.out,
+                "static inline nami_opt_string_t env(nami_str_t name) {{ const char* val = getenv(name.ptr); if (!val) return (nami_opt_string_t){{ .has_value = false, .value = nami_str_lit(\"\") }}; size_t n = strlen(val); char* buf = NULL; nami_str_t s = nami_str_alloc(n + 1, &buf); if (buf) {{ memcpy(buf, val, n + 1); }} return (nami_opt_string_t){{ .has_value = true, .value = s }}; }}"
+            )
+            .unwrap();
+        }
+        if uses_file_exists {
+            writeln!(
+                self.out,
+                "static inline bool fileExists(nami_str_t path) {{ FILE* f = fopen(path.ptr, \"rb\"); if (!f) return false; fclose(f); return true; }}"
+            )
+            .unwrap();
+        }
+        if uses_remove_file {
+            writeln!(
+                self.out,
+                "static inline nami_tuple_bool_opt_error_t removeFile(nami_str_t path) {{ if (remove(path.ptr) == 0) {{ return (nami_tuple_bool_opt_error_t){{ .v0 = true, .v1 = (nami_opt_error_t){{ .has_value = false }} }}; }} return (nami_tuple_bool_opt_error_t){{ .v0 = false, .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"failed to remove file\") }} }} }}; }}"
+            )
+            .unwrap();
+        }
+        if uses_cwd {
+            writeln!(self.out, "#ifdef _WIN32").unwrap();
+            writeln!(self.out, "#include <direct.h>").unwrap();
+            writeln!(self.out, "#define nami_getcwd _getcwd").unwrap();
+            writeln!(self.out, "#else").unwrap();
+            writeln!(self.out, "#include <unistd.h>").unwrap();
+            writeln!(self.out, "#define nami_getcwd getcwd").unwrap();
+            writeln!(self.out, "#endif").unwrap();
+            writeln!(
+                self.out,
+                "static inline nami_tuple_string_opt_error_t cwd(void) {{ size_t cap = 256; while (cap <= 65536) {{ char* tmp = (char*)malloc(cap); if (!tmp) return (nami_tuple_string_opt_error_t){{ .v0 = nami_str_lit(\"\"), .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"out of memory\") }} }} }}; if (nami_getcwd(tmp, cap) != NULL) {{ size_t n = strlen(tmp); char* buf = NULL; nami_str_t s = nami_str_alloc(n + 1, &buf); if (buf) memcpy(buf, tmp, n + 1); free(tmp); return (nami_tuple_string_opt_error_t){{ .v0 = s, .v1 = (nami_opt_error_t){{ .has_value = false }} }}; }} free(tmp); if (errno != ERANGE) break; cap *= 2; }} return (nami_tuple_string_opt_error_t){{ .v0 = nami_str_lit(\"\"), .v1 = (nami_opt_error_t){{ .has_value = true, .value = (nami_error_t){{ .message = nami_str_lit(\"failed to get cwd\") }} }} }}; }}"
             )
             .unwrap();
         }
@@ -1917,7 +2066,11 @@ impl CGenerator {
 
                         for (idx, name) in names.iter().enumerate() {
                             let elem_ty = elems[idx].clone();
-                            let decl = format_var_decl(*mutable, &elem_ty, name)?;
+                            let decl = if self.type_has_heap(&elem_ty) && elem_ty != Type::String {
+                                format!("{} {name}", c_type_name(&elem_ty)?)
+                            } else {
+                                format_var_decl(*mutable, &elem_ty, name)?
+                            };
                             self.write_indent();
                             writeln!(self.out, "{decl} = {tmp}.v{idx};").unwrap();
                             self.track_owned_var(name.clone(), elem_ty.clone());
@@ -3144,6 +3297,9 @@ impl CGenerator {
             ExprKind::Member { object, property } => {
                 let obj_ty = self.infer_expr(object);
                 let obj_c = self.emit_expr(object)?;
+                if obj_ty == Type::String && property == "length" {
+                    return Ok(format!("((int64_t)strlen({obj_c}.ptr))"));
+                }
                 if let Type::Named(ref iface_name) = obj_ty
                     && self.interfaces.contains_key(iface_name)
                 {
@@ -3901,6 +4057,12 @@ fn c_fn_name(name: &str) -> String {
             | "args"
             | "readFile"
             | "writeFile"
+            | "env"
+            | "fileExists"
+            | "removeFile"
+            | "cwd"
+            | "parseJSON"
+            | "toJSON"
             | "exit"
             | "toInt"
             | "toFloat"
@@ -3932,7 +4094,7 @@ fn is_borrowed_expr(expr: &Expr) -> bool {
         | ExprKind::Index { .. } => true,
         ExprKind::Call { callee, .. } => {
             if let ExprKind::Member { property, .. } = &callee.kind {
-                matches!(property.as_str(), "get" | "first" | "last")
+                matches!(property.as_str(), "get" | "at" | "asString" | "first" | "last")
             } else {
                 false
             }
@@ -4344,6 +4506,109 @@ function main(): void {
             stdout,
             "node-1\nnode-1\nnode-2\nexpired\nweak is dead\nupgrade returned null\na"
         );
+        assert_eq!(stderr, "ARC_LIVE=0", "memory leak detected: {stderr}");
+    }
+
+    #[test]
+    fn json_parse_stringify_and_errors_have_zero_leaks() {
+        let src = r#"
+function main(): void {
+  const [doc, err] = parseJSON("{\"name\":\"Nami\",\"ok\":true,\"pi\":3.5,\"empty\":null,\"tags\":[\"fast\",\"safe\"],\"esc\":\"a\\nb\\t\\\"c\\\"\"}")
+  if (err != null) {
+    println(err.message)
+    exit(1)
+  }
+  const name = doc.get("name")
+  if (name != null) {
+    println(name.asString() ?? "none")
+  }
+  const ok = doc.get("ok")
+  if (ok != null) {
+    println(ok.asBool() ?? false)
+  }
+  const pi = doc.get("pi")
+  if (pi != null) {
+    println(pi.asFloat() ?? 0.0)
+  }
+  const empty = doc.get("empty")
+  if (empty != null) {
+    println(empty.isNull())
+  }
+  const tags = doc.get("tags")
+  if (tags != null) {
+    println(tags.length)
+    const t1 = tags.at(1)
+    if (t1 != null) {
+      println(t1.asString() ?? "none")
+    }
+  }
+  println(toJSON(doc))
+
+  const [bad, badErr] = parseJSON("{\"broken\": [1, 2, }")
+  if (badErr != null) {
+    println(badErr.message)
+  } else {
+    println(toJSON(bad))
+  }
+
+  const [trail, trailErr] = parseJSON("123 extra")
+  if (trailErr != null) {
+    println(trailErr.message)
+  } else {
+    println(toJSON(trail))
+  }
+}
+"#;
+        let (stdout, stderr, ok) = run_with_arc_debug("json_stdlib", src);
+        assert!(ok, "stderr: {stderr}");
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines[0], "Nami");
+        assert_eq!(lines[1], "true");
+        assert_eq!(lines[2], "3.5");
+        assert_eq!(lines[3], "true");
+        assert_eq!(lines[4], "2");
+        assert_eq!(lines[5], "safe");
+        assert_eq!(
+            lines[6],
+            "{\"name\":\"Nami\",\"ok\":true,\"pi\":3.5,\"empty\":null,\"tags\":[\"fast\",\"safe\"],\"esc\":\"a\\nb\\t\\\"c\\\"\"}"
+        );
+        assert_eq!(lines[7], "unexpected character in JSON input");
+        assert_eq!(lines[8], "trailing characters after JSON value");
+        assert_eq!(stderr, "ARC_LIVE=0", "memory leak detected: {stderr}");
+    }
+
+    #[test]
+    fn os_helpers_have_zero_leaks() {
+        let src = r#"
+function main(): void {
+  const path = "/tmp/nami_os_helper_test_file.txt"
+  const [ok, werr] = writeFile(path, "hi")
+  if (werr != null) {
+    println(werr.message)
+    exit(1)
+  }
+  println(ok)
+  println(fileExists(path))
+  const [rok, rerr] = removeFile(path)
+  if (rerr != null) {
+    println(rerr.message)
+    exit(1)
+  }
+  println(rok)
+  println(fileExists(path))
+  const missing = env("NAMI_DEFINITELY_UNSET_ENV_VAR_999")
+  println(missing ?? "unset")
+  const [dir, derr] = cwd()
+  if (derr != null) {
+    println(derr.message)
+    exit(1)
+  }
+  println(dir.length > 0)
+}
+"#;
+        let (stdout, stderr, ok) = run_with_arc_debug("os_helpers", src);
+        assert!(ok, "stderr: {stderr}");
+        assert_eq!(stdout, "true\ntrue\ntrue\nfalse\nunset\ntrue");
         assert_eq!(stderr, "ARC_LIVE=0", "memory leak detected: {stderr}");
     }
 

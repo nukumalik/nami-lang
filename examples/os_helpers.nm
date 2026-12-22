@@ -1,0 +1,26 @@
+function main(): void {
+  const [dir, derr] = cwd()
+  if (derr != null) {
+    println(`cwd failed: ${derr.message}`)
+    exit(1)
+  }
+  println(`cwd=${dir}`)
+
+  const home = env("HOME") ?? "unknown"
+  println(`home=${home}`)
+
+  const path = "/tmp/nami_os_helpers_demo.txt"
+  const [_w, werr] = writeFile(path, "demo")
+  if (werr != null) {
+    println(`write failed: ${werr.message}`)
+    exit(1)
+  }
+  println(`exists before remove=${fileExists(path)}`)
+
+  const [_r, rerr] = removeFile(path)
+  if (rerr != null) {
+    println(`remove failed: ${rerr.message}`)
+    exit(1)
+  }
+  println(`exists after remove=${fileExists(path)}`)
+}

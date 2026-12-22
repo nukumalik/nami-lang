@@ -36,6 +36,8 @@ cargo run -q -p nami_cli -- run examples/strings.nm
 cargo run -q -p nami_cli -- run examples/maps.nm
 cargo run -q -p nami_cli -- run examples/generics.nm
 cargo run -q -p nami_cli -- run examples/ref_weak.nm
+cargo run -q -p nami_cli -- run examples/json.nm
+cargo run -q -p nami_cli -- run examples/os_helpers.nm
 
 # Run the compiler test suite
 cargo test --workspace
