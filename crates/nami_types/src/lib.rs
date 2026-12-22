@@ -138,14 +138,34 @@ pub struct TypeChecker {
     pub errors: Vec<TypeError>,
 }
 
-pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
+#[derive(Debug, Clone)]
+pub struct TypedProgram {
+    pub structs: HashMap<String, Vec<StructFieldInfo>>,
+    pub unions: HashMap<String, UnionInfo>,
+    pub functions: HashMap<String, FnSig>,
+    pub methods: HashMap<(String, String), MethodSig>,
+    pub mutating_methods: HashSet<(String, String)>,
+}
+
+pub fn check_typed(program: &Program) -> Result<TypedProgram, Vec<TypeError>> {
     let mut checker = TypeChecker::new();
+    let mutating_methods = infer_mutating_methods(program);
     checker.check_program(program);
     if checker.errors.is_empty() {
-        Ok(())
+        Ok(TypedProgram {
+            structs: checker.structs,
+            unions: checker.unions,
+            functions: checker.functions,
+            methods: checker.methods,
+            mutating_methods,
+        })
     } else {
         Err(checker.errors)
     }
+}
+
+pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
+    check_typed(program).map(|_| ())
 }
 
 impl Default for TypeChecker {
@@ -1932,11 +1952,11 @@ fn format_tag(tag: &TagValue) -> String {
     }
 }
 
-fn block_always_exits(block: &Block) -> bool {
+pub fn block_always_exits(block: &Block) -> bool {
     block.stmts.iter().any(stmt_always_exits)
 }
 
-fn stmt_always_exits(stmt: &Stmt) -> bool {
+pub fn stmt_always_exits(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
         Stmt::If {
@@ -1953,7 +1973,7 @@ fn stmt_always_exits(stmt: &Stmt) -> bool {
     }
 }
 
-fn resolve_type(ty: &TypeExpr) -> Type {
+pub fn resolve_type(ty: &TypeExpr) -> Type {
     match &ty.kind {
         TypeKind::Int => Type::Int,
         TypeKind::Float => Type::Float,
@@ -1986,7 +2006,7 @@ fn is_assignable(actual: &Type, expected: &Type) -> bool {
 }
 
 /// Extracts `(var_name, is_eq_null)` from `x == null`, `null == x`, `x != null`, `null != x`.
-fn extract_null_check(expr: &Expr) -> Option<(String, bool)> {
+pub fn extract_null_check(expr: &Expr) -> Option<(String, bool)> {
     let ExprKind::Binary { left, op, right } = &expr.kind else {
         return None;
     };

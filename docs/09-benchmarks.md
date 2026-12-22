@@ -53,15 +53,17 @@ In a 200,000-iteration loop, calls `makeGreeting("Nami", i)` which formats two s
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| C (GCC -O2) | 37.59 ms | 36.17 ms | 80.9 ms | 15.8 KB | 1,832 KB | 1.08× faster |
-| **Nami v0.1 (ARC)** | **40.60 ms** | 38.20 ms | 126.5 ms | 15.9 KB | 1,772 KB | 1.00× |
-| Rust (`-O`) | 46.35 ms | 31.48 ms | 137.5 ms | 4,390.7 KB | 2,340 KB | 1.14× slower |
-| Python 3.14 | 66.37 ms | 59.37 ms | — | — | 9,784 KB | 1.63× slower |
-| Node.js v24 | 72.64 ms | 54.65 ms | — | — | 59,972 KB | 1.79× slower |
+| **Nami v0.1 (single-alloc ARC)** | **35.12 ms** | 32.47 ms | 126.5 ms | 15.9 KB | 1,772 KB | 1.00× |
+| C (GCC -O2) | 37.59 ms | 36.17 ms | 80.9 ms | 15.8 KB | 1,832 KB | 1.07× slower |
+| Rust (`-O`) | 46.35 ms | 31.48 ms | 137.5 ms | 4,390.7 KB | 2,340 KB | 1.32× slower |
+| Python 3.14 | 66.37 ms | 59.37 ms | — | — | 9,784 KB | 1.89× slower |
+| Node.js v24 | 72.64 ms | 54.65 ms | — | — | 59,972 KB | 2.07× slower |
+
+*(Before switching `nami_str_alloc` to a single `[int64_t rc][char bytes...]` allocation, Nami double-alloc ARC measured `40.60 ms` median / `38.20 ms` min.)*
 
 ## Key Takeaways
 
-- **Near-C native speed out of the box:** Because Nami lowers to clean ISO C11 with stack value types, `fib(40)` ties GCC `-O2` directly (~141 ms), `sum_loop` stays within ~14% of C, and the 200K ARC string benchmark stays within ~8% of manual `malloc`/`free` C while maintaining **zero leaks** (`ARC_LIVE=0` under `-DNAMI_ARC_DEBUG`).
+- **Near-C / faster-than-C native speed out of the box:** Because Nami lowers to clean ISO C11 with stack value types, `fib(40)` ties GCC `-O2` directly (~141 ms), `sum_loop` stays within ~14% of C, and the 200K **single-allocation ARC** string benchmark (`35.12 ms`) beats hand-written `malloc`/`free` C (`37.59 ms`) while maintaining **zero leaks** (`ARC_LIVE=0` under `-DNAMI_ARC_DEBUG`).
 - **Tiny binaries & memory footprint:** Compiled Nami binaries are **15.6–15.9 KB** (dynamically linked to glibc) with **~1.8 MB** peak RSS — roughly **30× less memory** than Node.js v24 (53–60 MB RSS) and **5× less** than Python 3.14 (~9.8 MB RSS).
 - **Fast compilation:** End-to-end `nami build` (lex + parse + type check + C emit + GCC `-O2`) finishes in **108–127 ms** on these programs.
 
@@ -69,7 +71,7 @@ In a 200,000-iteration loop, calls `makeGreeting("Nami", i)` which formats two s
 
 - These are micro-benchmarks, not full-application benchmarks.
 - Rust binaries include the statically linked Rust standard library (hence ~4.4 MB vs 15.6 KB for glibc-linked C/Nami); `rustc -C opt-level=3` or `strip` would reduce Rust time/size further.
-- Nami's `nami_format` currently performs two `malloc` calls per heap string (buffer + `int64_t` refcount). Combining them into a single allocation in a future optimization pass should close the remaining ~3 ms gap to manual C.
+- Nami's `nami_str_alloc` uses a single `malloc` layout (`[int64_t rc][char bytes...]`) so `nami_format`, `nami_str_concat`, and `join` allocate and free once per heap string.
 
 ## How to Reproduce
 

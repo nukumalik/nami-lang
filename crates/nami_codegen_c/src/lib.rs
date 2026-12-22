@@ -3,9 +3,12 @@ use std::fmt::{self, Write};
 
 use nami_parser::ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, Item, Program, Stmt,
-    SwitchArm, TagValue, TemplatePart, TypeExpr, TypeKind, UnaryOp,
+    SwitchArm, TagValue, TemplatePart, UnaryOp,
 };
-use nami_types::{Type, infer_mutating_methods, type_key};
+use nami_types::{
+    Type, block_always_exits, extract_null_check, infer_mutating_methods, resolve_type,
+    stmt_always_exits, type_key,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodegenError {
@@ -221,6 +224,12 @@ impl CGenerator {
             "static inline nami_str_t nami_str_retain(nami_str_t s) {{ if (s.rc) (*s.rc)++; return s; }}"
         )
         .unwrap();
+        // Single-allocation layout: [int64_t rc][char bytes...], so `free(s.rc)` frees both.
+        writeln!(
+            self.out,
+            "static inline nami_str_t nami_str_alloc(size_t size, char** out_buf) {{ unsigned char* raw = (unsigned char*)malloc(sizeof(int64_t) + size); if (!raw) {{ *out_buf = NULL; return nami_str_lit(\"\"); }} int64_t* rc = (int64_t*)raw; *rc = 1; *out_buf = (char*)(raw + sizeof(int64_t));\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return (nami_str_t){{ .ptr = *out_buf, .rc = rc }}; }}"
+        )
+        .unwrap();
         writeln!(
             self.out,
             "static inline void nami_str_release(nami_str_t s) {{"
@@ -228,7 +237,6 @@ impl CGenerator {
         .unwrap();
         writeln!(self.out, "    if (s.rc && --(*s.rc) == 0) {{").unwrap();
         writeln!(self.out, "        free(s.rc);").unwrap();
-        writeln!(self.out, "        free((void*)s.ptr);").unwrap();
         writeln!(self.out, "        #ifdef NAMI_ARC_DEBUG").unwrap();
         writeln!(self.out, "        nami_arc_live--;").unwrap();
         writeln!(self.out, "        #endif").unwrap();
@@ -236,7 +244,7 @@ impl CGenerator {
         writeln!(self.out, "}}").unwrap();
         writeln!(
             self.out,
-            "static inline nami_str_t nami_str_concat(nami_str_t a, nami_str_t b, bool drop_a, bool drop_b) {{ size_t la = strlen(a.ptr); size_t lb = strlen(b.ptr); char* buf = (char*)malloc(la + lb + 1); int64_t* rc = (int64_t*)malloc(sizeof(int64_t)); if (!buf || !rc) {{ free(buf); free(rc); if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b); return nami_str_lit(\"\"); }} memcpy(buf, a.ptr, la); memcpy(buf + la, b.ptr, lb); buf[la + lb] = '\\0'; *rc = 1; if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b);\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return (nami_str_t){{ .ptr = buf, .rc = rc }}; }}"
+            "static inline nami_str_t nami_str_concat(nami_str_t a, nami_str_t b, bool drop_a, bool drop_b) {{ size_t la = strlen(a.ptr); size_t lb = strlen(b.ptr); char* buf = NULL; nami_str_t res = nami_str_alloc(la + lb + 1, &buf); if (!buf) {{ if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b); return res; }} memcpy(buf, a.ptr, la); memcpy(buf + la, b.ptr, lb); buf[la + lb] = '\\0'; if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b); return res; }}"
         )
         .unwrap();
         writeln!(
@@ -424,7 +432,7 @@ impl CGenerator {
             if *elem_ty == Type::String {
                 writeln!(
                     self.out,
-                    "static nami_str_t {arr_name}_join({arr_name} a, nami_str_t sep) {{ if (a.length == 0) return nami_str_lit(\"\"); size_t slen = strlen(sep.ptr); size_t total = 1; for (int64_t i = 0; i < a.length; i++) {{ total += strlen(a.data[i].ptr); if (i > 0) total += slen; }} char* buf = (char*)malloc(total); int64_t* rc = (int64_t*)malloc(sizeof(int64_t)); if (!buf || !rc) {{ free(buf); free(rc); return nami_str_lit(\"\"); }} char* p = buf; for (int64_t i = 0; i < a.length; i++) {{ if (i > 0 && slen > 0) {{ memcpy(p, sep.ptr, slen); p += slen; }} size_t elen = strlen(a.data[i].ptr); memcpy(p, a.data[i].ptr, elen); p += elen; }} *p = '\\0'; *rc = 1;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return (nami_str_t){{ .ptr = buf, .rc = rc }}; }}"
+                    "static nami_str_t {arr_name}_join({arr_name} a, nami_str_t sep) {{ if (a.length == 0) return nami_str_lit(\"\"); size_t slen = strlen(sep.ptr); size_t total = 1; for (int64_t i = 0; i < a.length; i++) {{ total += strlen(a.data[i].ptr); if (i > 0) total += slen; }} char* buf = NULL; nami_str_t res = nami_str_alloc(total, &buf); if (!buf) return res; char* p = buf; for (int64_t i = 0; i < a.length; i++) {{ if (i > 0 && slen > 0) {{ memcpy(p, sep.ptr, slen); p += slen; }} size_t elen = strlen(a.data[i].ptr); memcpy(p, a.data[i].ptr, elen); p += elen; }} *p = '\\0'; return res; }}"
                 )
                 .unwrap();
             }
@@ -521,34 +529,21 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
-            "    char* buf = (char*)malloc((size_t)len + 1);"
+            "    char* buf = NULL; nami_str_t res = nami_str_alloc((size_t)len + 1, &buf);"
         )
         .unwrap();
         writeln!(
             self.out,
-            "    int64_t* rc = (int64_t*)malloc(sizeof(int64_t));"
+            "    if (!buf) {{ va_end(args_copy); return res; }}"
         )
         .unwrap();
-        writeln!(
-            self.out,
-            "    if (!buf || !rc) {{ free(buf); free(rc); va_end(args_copy); return nami_str_lit(\"\"); }}"
-        )
-        .unwrap();
-        writeln!(self.out, "    *rc = 1;").unwrap();
-        writeln!(self.out, "    #ifdef NAMI_ARC_DEBUG").unwrap();
-        writeln!(self.out, "    nami_arc_live++;").unwrap();
-        writeln!(self.out, "    #endif").unwrap();
         writeln!(
             self.out,
             "    vsnprintf(buf, (size_t)len + 1, fmt, args_copy);"
         )
         .unwrap();
         writeln!(self.out, "    va_end(args_copy);").unwrap();
-        writeln!(
-            self.out,
-            "    return (nami_str_t){{ .ptr = buf, .rc = rc }};"
-        )
-        .unwrap();
+        writeln!(self.out, "    return res;").unwrap();
         writeln!(self.out, "}}").unwrap();
         writeln!(self.out).unwrap();
 
@@ -1721,38 +1716,44 @@ impl CGenerator {
                 else {
                     return Type::Unknown;
                 };
-                let mut temp = HashMap::new();
+                let mut temp = Vec::with_capacity(first_arm.bindings.len());
                 for b_name in &first_arm.bindings {
                     if let Some((_, fty)) = variant.fields.iter().find(|(n, _)| n == b_name) {
-                        temp.insert(b_name.clone(), fty.clone());
+                        temp.push((b_name.clone(), fty.clone()));
                     }
                 }
-                let child = CGenerator {
-                    out: String::new(),
-                    indent: 0,
-                    structs: self.structs.clone(),
-                    unions: self.unions.clone(),
-                    fn_returns: self.fn_returns.clone(),
-                    method_returns: self.method_returns.clone(),
-                    mutating_methods: self.mutating_methods.clone(),
-                    scopes: {
-                        let mut s = self.scopes.clone();
-                        s.push(temp);
-                        s
-                    },
-                    arc_scopes: self.arc_scopes.clone(),
-                    arr_arc_scopes: self.arr_arc_scopes.clone(),
-                    loop_arc_markers: self.loop_arc_markers.clone(),
-                    loop_continue_labels: self.loop_continue_labels.clone(),
-                    narrowed_non_null: self.narrowed_non_null.clone(),
-                    in_main: self.in_main,
-                    self_is_ptr: self.self_is_ptr,
-                    current_return_ty: self.current_return_ty.clone(),
-                    tmp_counter: self.tmp_counter,
-                };
-                child.infer_expr(&first_arm.body)
+                self.infer_expr_with_bindings(&first_arm.body, &temp)
             }
             _ => Type::Unknown,
+        }
+    }
+
+    fn infer_expr_with_bindings(&self, expr: &Expr, extra: &[(String, Type)]) -> Type {
+        match &expr.kind {
+            ExprKind::Ident(name) => extra
+                .iter()
+                .rev()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| t.clone())
+                .unwrap_or_else(|| self.infer_expr(expr)),
+            ExprKind::Binary { left, op, .. } => match op {
+                BinaryOp::Eq
+                | BinaryOp::NotEq
+                | BinaryOp::Lt
+                | BinaryOp::LtEq
+                | BinaryOp::Gt
+                | BinaryOp::GtEq
+                | BinaryOp::And
+                | BinaryOp::Or => Type::Bool,
+                BinaryOp::Coalesce => self.infer_expr_with_bindings(left, extra).unwrap_nullable(),
+                _ => self.infer_expr_with_bindings(left, extra),
+            },
+            ExprKind::Unary { op, expr: inner } => match op {
+                UnaryOp::Neg => self.infer_expr_with_bindings(inner, extra),
+                UnaryOp::Not => Type::Bool,
+            },
+            ExprKind::Template(_) | ExprKind::String(_) => Type::String,
+            _ => self.infer_expr(expr),
         }
     }
 
@@ -2033,42 +2034,6 @@ fn collect_stmt_array_types(
     Ok(())
 }
 
-fn block_always_exits(block: &Block) -> bool {
-    block.stmts.iter().any(stmt_always_exits)
-}
-
-fn stmt_always_exits(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
-        Stmt::If {
-            then_block,
-            else_branch: Some(ElseBranch::Block(else_block)),
-            ..
-        } => block_always_exits(then_block) && block_always_exits(else_block),
-        Stmt::If {
-            then_block,
-            else_branch: Some(ElseBranch::If(else_if)),
-            ..
-        } => block_always_exits(then_block) && stmt_always_exits(else_if),
-        _ => false,
-    }
-}
-
-fn resolve_type(ty: &TypeExpr) -> Type {
-    match &ty.kind {
-        TypeKind::Int => Type::Int,
-        TypeKind::Float => Type::Float,
-        TypeKind::Bool => Type::Bool,
-        TypeKind::String => Type::String,
-        TypeKind::Void => Type::Void,
-        TypeKind::Error => Type::Error,
-        TypeKind::Named(name) => Type::Named(name.clone()),
-        TypeKind::Nullable(inner) => Type::Nullable(Box::new(resolve_type(inner))),
-        TypeKind::Array(inner) => Type::Array(Box::new(resolve_type(inner))),
-        TypeKind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve_type).collect()),
-    }
-}
-
 fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
     match ty {
         Type::Int => Ok("int64_t".to_string()),
@@ -2129,22 +2094,6 @@ fn format_var_decl(mutable: bool, ty: &Type, name: &str) -> Result<String, Codeg
 
 fn is_borrowed_expr(expr: &Expr) -> bool {
     matches!(expr.kind, ExprKind::Ident(_) | ExprKind::Member { .. })
-}
-
-fn extract_null_check(expr: &Expr) -> Option<(String, bool)> {
-    let ExprKind::Binary { left, op, right } = &expr.kind else {
-        return None;
-    };
-    let is_eq_null = match op {
-        BinaryOp::Eq => true,
-        BinaryOp::NotEq => false,
-        _ => return None,
-    };
-    match (&left.kind, &right.kind) {
-        (ExprKind::Ident(name), ExprKind::Null) => Some((name.clone(), is_eq_null)),
-        (ExprKind::Null, ExprKind::Ident(name)) => Some((name.clone(), is_eq_null)),
-        _ => None,
-    }
 }
 
 fn escape_c_string(s: &str) -> String {
