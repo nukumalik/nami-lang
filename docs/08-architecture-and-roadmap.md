@@ -51,7 +51,6 @@ cc -O2 -std=c11 → native binary
 
 - **v0.2:**
   - Extend compile-time ARC to structs containing heap fields and cycle handling
-  - `interface` contracts
   - Arrow functions/closures for higher-order array methods (`map`, `filter`, `find`)
   - Fixed-width numeric types (`i32`, `u8`, `f32`)
 - **v0.3:**

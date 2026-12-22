@@ -3,9 +3,9 @@ pub mod ast;
 use std::fmt;
 
 use ast::{
-    BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, Item, Param,
-    Program, Stmt, StructField, SwitchArm, TagValue, TemplatePart, TypeDecl, TypeExpr, TypeKind,
-    UnaryOp, UnionDecl, UnionVariant,
+    BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, InterfaceDecl,
+    InterfaceMethod, Item, Param, Program, Stmt, StructField, SwitchArm, TagValue, TemplatePart,
+    TypeDecl, TypeExpr, TypeKind, UnaryOp, UnionDecl, UnionVariant,
 };
 use nami_lexer::{Lexer, Span, Token, TokenKind};
 
@@ -123,11 +123,82 @@ impl Parser {
         match &self.peek().kind {
             TokenKind::Function => Ok(Item::Function(self.parse_function()?)),
             TokenKind::Type => self.parse_type_or_union(),
+            TokenKind::Interface => Ok(Item::InterfaceDecl(self.parse_interface()?)),
             other => Err(ParseError {
                 message: format!("expected top-level declaration, found {:?}", other),
                 span: self.peek().span,
             }),
         }
+    }
+
+    fn parse_interface(&mut self) -> Result<InterfaceDecl, ParseError> {
+        let kw = self.expect(&TokenKind::Interface, "`interface`")?;
+        let (name, _) = self.expect_ident("interface name")?;
+        self.expect(&TokenKind::LBrace, "`{`")?;
+
+        let mut fields = Vec::new();
+        let mut methods = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+            if self.check(&TokenKind::RBrace) || self.is_eof() {
+                break;
+            }
+            let (member_name, m_start) = self.expect_ident("interface member name")?;
+            if self.eat(&TokenKind::LParen) {
+                let mut params = Vec::new();
+                if !self.check(&TokenKind::RParen) {
+                    loop {
+                        let (p_name, p_start) = self.expect_ident("parameter name")?;
+                        if params.is_empty() && p_name == "self" && !self.check(&TokenKind::Colon) {
+                            // receiver `self` is implicit
+                        } else {
+                            self.expect(&TokenKind::Colon, "`:`")?;
+                            let p_ty = self.parse_type()?;
+                            let p_span = p_start.merge(p_ty.span);
+                            params.push(Param {
+                                name: p_name,
+                                ty: p_ty,
+                                span: p_span,
+                            });
+                        }
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                        if self.check(&TokenKind::RParen) {
+                            break;
+                        }
+                    }
+                }
+                let rp = self.expect(&TokenKind::RParen, "`)`")?;
+                let (return_type, end_span) = if self.eat(&TokenKind::Colon) {
+                    let rt = self.parse_type()?;
+                    let s = rt.span;
+                    (Some(rt), s)
+                } else {
+                    (None, rp.span)
+                };
+                methods.push(InterfaceMethod {
+                    name: member_name,
+                    params,
+                    return_type,
+                    span: m_start.merge(end_span),
+                });
+            } else {
+                self.expect(&TokenKind::Colon, "`:`")?;
+                let ty = self.parse_type()?;
+                fields.push((member_name, ty));
+            }
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok(InterfaceDecl {
+            name,
+            fields,
+            methods,
+            span: kw.span.merge(close.span),
+        })
     }
 
     fn parse_type_or_union(&mut self) -> Result<Item, ParseError> {
@@ -1420,5 +1491,24 @@ function run(raw: string, user: User?): [int, Error?] {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn parses_interface_declaration() {
+        let src = r#"
+interface Named {
+  name: string
+  greet(self, prefix: string): string
+}
+"#;
+        let program = parse(src).expect("should parse interface");
+        let Item::InterfaceDecl(id) = &program.items[0] else {
+            panic!("expected InterfaceDecl");
+        };
+        assert_eq!(id.name, "Named");
+        assert_eq!(id.fields.len(), 1);
+        assert_eq!(id.methods.len(), 1);
+        assert_eq!(id.methods[0].name, "greet");
+        assert_eq!(id.methods[0].params.len(), 1);
     }
 }

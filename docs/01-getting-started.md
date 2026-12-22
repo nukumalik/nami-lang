@@ -81,3 +81,4 @@ Hello, John Doe!
 | `examples/dynamic_arrays.nm` | Dynamic array methods (`push`, `pop`, `unshift`, `shift`, `contains`, `indexOf`, `reverse`, `clear`, `join`), `break`/`continue` |
 | `examples/arc_strings.nm` | Compile-time ARC for heap strings (reassignment, copy, move, loop release) |
 | `examples/propagation_and_chaining.nm` | Error propagation (`?`) for `[T, Error?]` and `T?`, optional chaining (`?.`) |
+| `examples/interfaces.nm` | Structural `interface` (fields + methods), polymorphism, heterogeneous `Named[]` |

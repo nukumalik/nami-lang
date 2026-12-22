@@ -6,8 +6,8 @@ use nami_parser::ast::{
     SwitchArm, TagValue, TemplatePart, UnaryOp,
 };
 use nami_types::{
-    Type, block_always_exits, extract_null_check, infer_mutating_methods, resolve_type,
-    stmt_always_exits, type_key,
+    InterfaceInfo, InterfaceMethodInfo, Type, block_always_exits, extract_null_check,
+    infer_mutating_methods, resolve_type, stmt_always_exits, type_key,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +46,11 @@ struct CGenerator {
     indent: usize,
     structs: HashMap<String, Vec<(String, Type)>>,
     unions: HashMap<String, CUnionInfo>,
+    interfaces: HashMap<String, InterfaceInfo>,
+    iface_vtables_emitted: BTreeSet<(String, String)>,
+    vtable_buf: String,
     fn_returns: HashMap<String, Type>,
+    fn_params: HashMap<String, Vec<Type>>,
     method_returns: HashMap<(String, String), Type>,
     mutating_methods: HashSet<(String, String)>,
     scopes: Vec<HashMap<String, Type>>,
@@ -68,7 +72,11 @@ impl CGenerator {
             indent: 0,
             structs: HashMap::new(),
             unions: HashMap::new(),
+            interfaces: HashMap::new(),
+            iface_vtables_emitted: BTreeSet::new(),
+            vtable_buf: String::new(),
             fn_returns: HashMap::new(),
+            fn_params: HashMap::new(),
             method_returns: HashMap::new(),
             mutating_methods: HashSet::new(),
             scopes: Vec::new(),
@@ -105,10 +113,34 @@ impl CGenerator {
         let mut array_defs: Vec<(String, Type)> = Vec::new();
         let mut struct_order: Vec<String> = Vec::new();
         let mut union_order: Vec<String> = Vec::new();
+        let mut iface_order: Vec<String> = Vec::new();
         let mut opt_struct_types: BTreeSet<String> = BTreeSet::new();
 
         for item in &program.items {
             match item {
+                Item::InterfaceDecl(id) => {
+                    let fields = id
+                        .fields
+                        .iter()
+                        .map(|(n, ty)| (n.clone(), resolve_type(ty)))
+                        .collect();
+                    let methods = id
+                        .methods
+                        .iter()
+                        .map(|m| InterfaceMethodInfo {
+                            name: m.name.clone(),
+                            params: m.params.iter().map(|p| resolve_type(&p.ty)).collect(),
+                            return_type: m
+                                .return_type
+                                .as_ref()
+                                .map(resolve_type)
+                                .unwrap_or(Type::Void),
+                        })
+                        .collect();
+                    iface_order.push(id.name.clone());
+                    self.interfaces
+                        .insert(id.name.clone(), InterfaceInfo { fields, methods });
+                }
                 Item::UnionDecl(ud) => {
                     let tag_field = ud
                         .variants
@@ -199,6 +231,10 @@ impl CGenerator {
                         let recv_key = type_key(&resolve_type(recv_expr));
                         self.method_returns.insert((recv_key, func.name.clone()), ret);
                     } else {
+                        self.fn_params.insert(
+                            func.name.clone(),
+                            func.params.iter().map(|p| resolve_type(&p.ty)).collect(),
+                        );
                         self.fn_returns.insert(func.name.clone(), ret);
                     }
                 }
@@ -347,8 +383,48 @@ impl CGenerator {
             )
             .unwrap();
         }
+        for i_name in &iface_order {
+            let info = self.interfaces.get(i_name).unwrap();
+            let mut vt_fields = Vec::new();
+            for (fname, fty) in &info.fields {
+                vt_fields.push(format!("{} (*get_{fname})(const void* data);", c_type_name(fty)?));
+            }
+            for m in &info.methods {
+                let mut p_types = vec!["const void* data".to_string()];
+                for pt in &m.params {
+                    p_types.push(c_type_name(pt)?);
+                }
+                vt_fields.push(format!(
+                    "{} (*{})({});",
+                    c_type_name(&m.return_type)?,
+                    m.name,
+                    p_types.join(", ")
+                ));
+            }
+            writeln!(
+                self.out,
+                "typedef struct {{ {} }} {i_name}_vtable_t;",
+                vt_fields.join(" ")
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "typedef struct {{ const void* data; const {i_name}_vtable_t* vtable; }} {i_name};"
+            )
+            .unwrap();
+        }
         for (arr_name, elem_ty) in &array_defs {
             let elem_c = c_type_name(elem_ty)?;
+            if let Type::Named(n) = elem_ty
+                && !opt_struct_types.contains(n)
+            {
+                writeln!(
+                    self.out,
+                    "typedef struct {{ bool has_value; {n} value; }} nami_opt_{n}_t;"
+                )
+                .unwrap();
+                opt_struct_types.insert(n.clone());
+            }
             let opt_c = c_type_name(&Type::Nullable(Box::new(elem_ty.clone())))
                 .unwrap_or_else(|_| String::new());
             writeln!(
@@ -582,7 +658,9 @@ impl CGenerator {
             writeln!(self.out).unwrap();
         }
 
-        // Emit function definitions
+        // Emit function definitions into a temporary buffer so static interface vtables
+        // discovered during emission can be spliced right before them.
+        let main_out_header = std::mem::take(&mut self.out);
         let mut first_fn = true;
         for item in &program.items {
             let Item::Function(func) = item else {
@@ -594,6 +672,13 @@ impl CGenerator {
             first_fn = false;
             self.emit_function(func)?;
         }
+        let fn_defs_buf = std::mem::take(&mut self.out);
+        self.out = main_out_header;
+        if !self.vtable_buf.is_empty() {
+            self.out.push_str(&self.vtable_buf);
+            writeln!(self.out).unwrap();
+        }
+        self.out.push_str(&fn_defs_buf);
 
         Ok(())
     }
@@ -1234,8 +1319,22 @@ impl CGenerator {
         Ok(())
     }
 
-    fn emit_expr_as(&self, expr: &Expr, expected: Option<&Type>) -> Result<String, CodegenError> {
+    fn emit_expr_as(&mut self, expr: &Expr, expected: Option<&Type>) -> Result<String, CodegenError> {
         if let Some(exp) = expected {
+            if let Type::Named(iface_name) = exp
+                && self.interfaces.contains_key(iface_name)
+            {
+                let actual = self.infer_expr(expr);
+                if let Type::Named(concrete) = actual
+                    && concrete != *iface_name
+                {
+                    self.ensure_iface_vtable(&concrete, iface_name)?;
+                    let obj_c = self.emit_expr(expr)?;
+                    return Ok(format!(
+                        "({iface_name}){{ .data = &{obj_c}, .vtable = &__{concrete}_as_{iface_name}_vtable }}"
+                    ));
+                }
+            }
             match exp {
                 Type::Nullable(inner) => {
                     let opt_ty = c_type_name(exp)?;
@@ -1282,7 +1381,7 @@ impl CGenerator {
                 }
                 Type::Named(type_name) => {
                     if let ExprKind::ObjectLit(entries) = &expr.kind {
-                        if let Some(union_info) = self.unions.get(type_name) {
+                        if let Some(union_info) = self.unions.get(type_name).cloned() {
                             let (_, tag_expr) = entries
                                 .iter()
                                 .find(|(k, _)| k == &union_info.tag_field)
@@ -1328,11 +1427,11 @@ impl CGenerator {
                             };
                         }
                         let struct_name = type_name;
-                        let fields = self.structs.get(struct_name).ok_or_else(|| CodegenError {
+                        let fields = self.structs.get(struct_name).cloned().ok_or_else(|| CodegenError {
                             message: format!("unknown struct type `{struct_name}`"),
                         })?;
                         let mut parts = Vec::with_capacity(fields.len());
-                        for (fname, fty) in fields {
+                        for (fname, fty) in &fields {
                             if let Some((_, val_expr)) = entries.iter().find(|(k, _)| k == fname) {
                                 let val_c = self.emit_expr_as(val_expr, Some(fty))?;
                                 parts.push(format!(".{fname} = {val_c}"));
@@ -1350,7 +1449,59 @@ impl CGenerator {
         self.emit_expr(expr)
     }
 
-    fn emit_expr(&self, expr: &Expr) -> Result<String, CodegenError> {
+    fn ensure_iface_vtable(
+        &mut self,
+        concrete: &str,
+        iface_name: &str,
+    ) -> Result<(), CodegenError> {
+        let key = (concrete.to_string(), iface_name.to_string());
+        if !self.iface_vtables_emitted.insert(key) {
+            return Ok(());
+        }
+        let info = self.interfaces.get(iface_name).cloned().ok_or_else(|| CodegenError {
+            message: format!("unknown interface `{iface_name}`"),
+        })?;
+        let mut entries = Vec::new();
+        for (fname, fty) in &info.fields {
+            let c_ret = c_type_name(fty)?;
+            let thunk = format!("__{concrete}_as_{iface_name}_get_{fname}");
+            writeln!(
+                self.vtable_buf,
+                "static {c_ret} {thunk}(const void* p) {{ return ((const {concrete}*)p)->{fname}; }}"
+            )
+            .unwrap();
+            entries.push(format!(".get_{fname} = {thunk}"));
+        }
+        for m in &info.methods {
+            let c_ret = c_type_name(&m.return_type)?;
+            let thunk = format!("__{concrete}_as_{iface_name}_{}", m.name);
+            let mut params = vec!["const void* p".to_string()];
+            let mut call_args = vec![format!("*(const {concrete}*)p")];
+            for (idx, pt) in m.params.iter().enumerate() {
+                params.push(format!("{} a{idx}", c_type_name(pt)?));
+                call_args.push(format!("a{idx}"));
+            }
+            let ret_kw = if m.return_type == Type::Void { "" } else { "return " };
+            writeln!(
+                self.vtable_buf,
+                "static {c_ret} {thunk}({}) {{ {ret_kw}{concrete}_{}({}); }}",
+                params.join(", "),
+                m.name,
+                call_args.join(", ")
+            )
+            .unwrap();
+            entries.push(format!(".{} = {thunk}", m.name));
+        }
+        writeln!(
+            self.vtable_buf,
+            "static const {iface_name}_vtable_t __{concrete}_as_{iface_name}_vtable = {{ {} }};",
+            entries.join(", ")
+        )
+        .unwrap();
+        Ok(())
+    }
+
+    fn emit_expr(&mut self, expr: &Expr) -> Result<String, CodegenError> {
         match &expr.kind {
             ExprKind::Int(v) => {
                 if *v == i64::MIN {
@@ -1534,6 +1685,19 @@ impl CGenerator {
                 // Method call: `obj.method(args...)` -> `Type_method(obj, args...)` or `Type_method(&obj, args...)`
                 if let ExprKind::Member { object, property } = &callee.kind {
                     let obj_ty = self.infer_expr(object);
+                    if let Type::Named(ref iface_name) = obj_ty
+                        && self.interfaces.contains_key(iface_name)
+                    {
+                        let obj_c = self.emit_expr(object)?;
+                        let mut rendered = vec![format!("{obj_c}.data")];
+                        for arg in args {
+                            rendered.push(self.emit_expr(arg)?);
+                        }
+                        return Ok(format!(
+                            "{obj_c}.vtable->{property}({})",
+                            rendered.join(", ")
+                        ));
+                    }
                     if matches!(obj_ty, Type::Array(_))
                         && matches!(
                             property.as_str(),
@@ -1570,6 +1734,19 @@ impl CGenerator {
                             }
                             _ => unreachable!(),
                         };
+                    }
+                    if let Type::Named(ref iface_name) = obj_ty
+                        && self.interfaces.contains_key(iface_name)
+                    {
+                        let obj_c = self.emit_expr(object)?;
+                        let mut rendered = vec![format!("{obj_c}.data")];
+                        for arg in args {
+                            rendered.push(self.emit_expr(arg)?);
+                        }
+                        return Ok(format!(
+                            "{obj_c}.vtable->{property}({})",
+                            rendered.join(", ")
+                        ));
                     }
                     let recv_key = type_key(&obj_ty);
                     let is_mut = self
@@ -1666,13 +1843,20 @@ impl CGenerator {
                     }
                 }
                 let mut rendered = Vec::with_capacity(args.len());
-                for arg in args {
-                    rendered.push(self.emit_expr(arg)?);
+                let param_tys = self.fn_params.get(name).cloned().unwrap_or_default();
+                for (i, arg) in args.iter().enumerate() {
+                    rendered.push(self.emit_expr_as(arg, param_tys.get(i))?);
                 }
                 Ok(format!("{name}({})", rendered.join(", ")))
             }
             ExprKind::Member { object, property } => {
+                let obj_ty = self.infer_expr(object);
                 let obj_c = self.emit_expr(object)?;
+                if let Type::Named(ref iface_name) = obj_ty
+                    && self.interfaces.contains_key(iface_name)
+                {
+                    return Ok(format!("{obj_c}.vtable->get_{property}({obj_c}.data)"));
+                }
                 if self.self_is_ptr && matches!(&object.kind, ExprKind::Ident(n) if n == "self") {
                     Ok(format!("{obj_c}->{property}"))
                 } else {
@@ -1780,6 +1964,16 @@ impl CGenerator {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Member { object, property } = &callee.kind {
                     let obj_ty = self.infer_expr(object);
+                    if let Type::Named(ref iface_name) = obj_ty
+                        && let Some(iface) = self.interfaces.get(iface_name)
+                    {
+                        return iface
+                            .methods
+                            .iter()
+                            .find(|m| m.name == *property)
+                            .map(|m| m.return_type.clone())
+                            .unwrap_or(Type::Unknown);
+                    }
                     if let Type::Array(ref elem_ty) = obj_ty {
                         match property.as_str() {
                             "push" | "unshift" | "clear" | "reverse" => return Type::Void,
@@ -1791,6 +1985,16 @@ impl CGenerator {
                             "join" => return Type::String,
                             _ => {}
                         }
+                    }
+                    if let Type::Named(ref iface_name) = obj_ty
+                        && let Some(iface) = self.interfaces.get(iface_name)
+                    {
+                        return iface
+                            .methods
+                            .iter()
+                            .find(|m| m.name == *property)
+                            .map(|m| m.return_type.clone())
+                            .unwrap_or(Type::Unknown);
                     }
                     let recv_key = type_key(&obj_ty);
                     return self
@@ -1835,12 +2039,22 @@ impl CGenerator {
                     (Type::Error, "message") => Type::String,
                     (Type::String, "length") => Type::Int,
                     (Type::Array(_), "length") => Type::Int,
-                    (Type::Named(struct_name), prop) => self
-                        .structs
-                        .get(&struct_name)
-                        .and_then(|fields| fields.iter().find(|(n, _)| n == prop))
-                        .map(|(_, t)| t.clone())
-                        .unwrap_or(Type::Unknown),
+                    (Type::Named(type_name), prop) => {
+                        if let Some(iface) = self.interfaces.get(&type_name) {
+                            iface
+                                .fields
+                                .iter()
+                                .find(|(n, _)| n == prop)
+                                .map(|(_, t)| t.clone())
+                                .unwrap_or(Type::Unknown)
+                        } else {
+                            self.structs
+                                .get(&type_name)
+                                .and_then(|fields| fields.iter().find(|(n, _)| n == prop))
+                                .map(|(_, t)| t.clone())
+                                .unwrap_or(Type::Unknown)
+                        }
+                    }
                     _ => Type::Unknown,
                 }
             }

@@ -10,6 +10,23 @@ pub enum Item {
     Function(FunctionDecl),
     TypeDecl(TypeDecl),
     UnionDecl(UnionDecl),
+    InterfaceDecl(InterfaceDecl),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfaceDecl {
+    pub name: String,
+    pub fields: Vec<(String, TypeExpr)>,
+    pub methods: Vec<InterfaceMethod>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfaceMethod {
+    pub name: String,
+    pub params: Vec<Param>, // excludes `self`
+    pub return_type: Option<TypeExpr>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

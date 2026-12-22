@@ -88,3 +88,43 @@ function describeState(s: State): string {
 - **No duplicates:** Duplicate `case` arms are rejected.
 - **Type consistent:** All arms must produce compatible result types.
 - **Clean C11 lowering:** Compiles to a tagged C struct (`{ int tag; union { ... } data; }`) and a standard C `switch` statement with zero runtime overhead.
+
+## Structural Interfaces (`interface`)
+
+Interfaces declare contracts containing both **fields** and **methods** — without needing an explicit `implements` keyword. Any `type` struct that defines all required fields and matching extension methods automatically satisfies the interface:
+
+```typescript
+interface Named {
+  name: string
+  greet(self): string
+}
+
+type User = {
+  id!: int
+  name: string
+}
+
+function User.greet(self): string {
+  return `Hello, I am ${self.name}`
+}
+
+function introduce(entity: Named): void {
+  println(`[${entity.name}] ${entity.greet()}`)
+}
+
+function main(): void {
+  const alice: User = { id: 1, name: "Alice" }
+  introduce(alice)
+
+  // Heterogeneous arrays work seamlessly
+  const cast: Named[] = [alice]
+  for (const member of cast) {
+    introduce(member)
+  }
+}
+```
+
+### Under the Hood in C11
+
+- Compiles to a stack **fat pointer** `{ const void* data; const Named_vtable_t* vtable; }` plus lazily emitted `static const` vtables and forwarding thunks per `(ConcreteType, Interface)` pair — zero heap allocation for passing values into functions.
+- Missing a required field or method produces a clear compile-time error naming the missing member.

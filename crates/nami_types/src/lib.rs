@@ -127,9 +127,23 @@ pub struct UnionInfo {
     pub variants: Vec<UnionVariantInfo>,
 }
 
+#[derive(Debug, Clone)]
+pub struct InterfaceMethodInfo {
+    pub name: String,
+    pub params: Vec<Type>, // excludes `self`
+    pub return_type: Type,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceInfo {
+    pub fields: Vec<(String, Type)>,
+    pub methods: Vec<InterfaceMethodInfo>,
+}
+
 pub struct TypeChecker {
     structs: HashMap<String, Vec<StructFieldInfo>>,
     unions: HashMap<String, UnionInfo>,
+    interfaces: HashMap<String, InterfaceInfo>,
     functions: HashMap<String, FnSig>,
     methods: HashMap<(String, String), MethodSig>,
     scopes: Vec<Scope>,
@@ -142,6 +156,7 @@ pub struct TypeChecker {
 pub struct TypedProgram {
     pub structs: HashMap<String, Vec<StructFieldInfo>>,
     pub unions: HashMap<String, UnionInfo>,
+    pub interfaces: HashMap<String, InterfaceInfo>,
     pub functions: HashMap<String, FnSig>,
     pub methods: HashMap<(String, String), MethodSig>,
     pub mutating_methods: HashSet<(String, String)>,
@@ -155,6 +170,7 @@ pub fn check_typed(program: &Program) -> Result<TypedProgram, Vec<TypeError>> {
         Ok(TypedProgram {
             structs: checker.structs,
             unions: checker.unions,
+            interfaces: checker.interfaces,
             functions: checker.functions,
             methods: checker.methods,
             mutating_methods,
@@ -196,6 +212,7 @@ impl TypeChecker {
         Self {
             structs: HashMap::new(),
             unions: HashMap::new(),
+            interfaces: HashMap::new(),
             functions,
             methods: HashMap::new(),
             scopes: Vec::new(),
@@ -211,6 +228,35 @@ impl TypeChecker {
         // Pass 1a: register all struct and discriminated union type declarations
         for item in &program.items {
             match item {
+                Item::InterfaceDecl(id) => {
+                    if self.structs.contains_key(&id.name)
+                        || self.unions.contains_key(&id.name)
+                        || self.interfaces.contains_key(&id.name)
+                    {
+                        self.error(format!("duplicate type declaration `{}`", id.name), id.span);
+                        continue;
+                    }
+                    let fields = id
+                        .fields
+                        .iter()
+                        .map(|(n, ty)| (n.clone(), resolve_type(ty)))
+                        .collect();
+                    let methods = id
+                        .methods
+                        .iter()
+                        .map(|m| InterfaceMethodInfo {
+                            name: m.name.clone(),
+                            params: m.params.iter().map(|p| resolve_type(&p.ty)).collect(),
+                            return_type: m
+                                .return_type
+                                .as_ref()
+                                .map(resolve_type)
+                                .unwrap_or(Type::Void),
+                        })
+                        .collect();
+                    self.interfaces
+                        .insert(id.name.clone(), InterfaceInfo { fields, methods });
+                }
                 Item::TypeDecl(td) => {
                     if self.structs.contains_key(&td.name) || self.unions.contains_key(&td.name) {
                         self.error(format!("duplicate type declaration `{}`", td.name), td.span);
@@ -448,7 +494,7 @@ impl TypeChecker {
                 match pattern {
                     BindingPattern::Ident(name) => {
                         let final_ty = if let Some(expected) = expected_opt {
-                            if !is_assignable(&val_ty, &expected) {
+                            if !self.is_assignable_or_iface(&val_ty, &expected, value.span) {
                                 self.error(
                                     format!(
                                         "cannot assign value of type `{val_ty}` to `{name}: {expected}`"
@@ -685,7 +731,7 @@ impl TypeChecker {
                     }
                     Some(expr) => {
                         let actual = self.check_expr_with_expected(expr, Some(&expected));
-                        if !is_assignable(&actual, &expected) {
+                        if !self.is_assignable_or_iface(&actual, &expected, expr.span) {
                             self.error(
                                 format!(
                                     "return type mismatch: expected `{expected}`, found `{actual}`"
@@ -884,7 +930,7 @@ impl TypeChecker {
         if let (ExprKind::Tuple(elems), Some(Type::Array(elem_ty))) = (&expr.kind, expected) {
             for e in elems {
                 let actual = self.check_expr_with_expected(e, Some(elem_ty));
-                if !is_assignable(&actual, elem_ty) {
+                if !self.is_assignable_or_iface(&actual, elem_ty, e.span) {
                     self.error(
                         format!(
                             "array element mismatch: expected `{elem_ty}`, found `{actual}`"
@@ -1537,6 +1583,42 @@ impl TypeChecker {
                         }
                     }
 
+                    // Method call on an interface value
+                    if let Type::Named(ref iface_name) = obj_ty
+                        && let Some(iface) = self.interfaces.get(iface_name).cloned()
+                    {
+                        let Some(m) = iface.methods.iter().find(|m| m.name == *property) else {
+                            self.error(
+                                format!("interface `{iface_name}` has no method `{property}`"),
+                                callee.span,
+                            );
+                            return Type::Unknown;
+                        };
+                        if args.len() != m.params.len() {
+                            self.error(
+                                format!(
+                                    "method `{iface_name}.{property}` expects {} argument(s), found {}",
+                                    m.params.len(),
+                                    args.len()
+                                ),
+                                expr.span,
+                            );
+                            return m.return_type.clone();
+                        }
+                        for (arg, expected) in args.iter().zip(m.params.iter()) {
+                            let actual = self.check_expr_with_expected(arg, Some(expected));
+                            if !self.is_assignable_or_iface(&actual, expected, arg.span) {
+                                self.error(
+                                    format!(
+                                        "argument type mismatch in call to `{iface_name}.{property}`: expected `{expected}`, found `{actual}`"
+                                    ),
+                                    arg.span,
+                                );
+                            }
+                        }
+                        return m.return_type.clone();
+                    }
+
                     let recv_key = type_key(&obj_ty);
                     let Some(sig) = self.methods.get(&(recv_key.clone(), property.clone())).cloned() else {
                         self.error(
@@ -1618,7 +1700,7 @@ impl TypeChecker {
                 }
                 for (arg, expected) in args.iter().zip(sig.params.iter()) {
                     let actual = self.check_expr_with_expected(arg, Some(expected));
-                    if !is_assignable(&actual, expected) {
+                    if !self.is_assignable_or_iface(&actual, expected, arg.span) {
                         self.error(
                             format!(
                                 "argument type mismatch in call to `{fn_name}`: expected `{expected}`, found `{actual}`"
@@ -1635,18 +1717,30 @@ impl TypeChecker {
                     (Type::Error, "message") => Type::String,
                     (Type::String, "length") => Type::Int,
                     (Type::Array(_), "length") => Type::Int,
-                    (Type::Named(struct_name), prop) => {
-                        let Some(fields) = self.structs.get(&struct_name) else {
-                            self.error(format!("unknown type `{struct_name}`"), expr.span);
-                            return Type::Unknown;
-                        };
-                        if let Some(field) = fields.iter().find(|f| f.name == prop) {
-                            field.ty.clone()
+                    (Type::Named(type_name), prop) => {
+                        if let Some(iface) = self.interfaces.get(&type_name) {
+                            if let Some((_, field_ty)) = iface.fields.iter().find(|(n, _)| n == prop)
+                            {
+                                field_ty.clone()
+                            } else {
+                                self.error(
+                                    format!("interface `{type_name}` has no field `{prop}`"),
+                                    expr.span,
+                                );
+                                Type::Unknown
+                            }
+                        } else if let Some(fields) = self.structs.get(&type_name) {
+                            if let Some(field) = fields.iter().find(|f| f.name == prop) {
+                                field.ty.clone()
+                            } else {
+                                self.error(
+                                    format!("type `{type_name}` has no member `{prop}`"),
+                                    expr.span,
+                                );
+                                Type::Unknown
+                            }
                         } else {
-                            self.error(
-                                format!("type `{struct_name}` has no member `{prop}`"),
-                                expr.span,
-                            );
+                            self.error(format!("unknown type `{type_name}`"), expr.span);
                             Type::Unknown
                         }
                     }
@@ -1874,6 +1968,71 @@ impl TypeChecker {
                 }
             }
         }
+    }
+
+    fn is_assignable_or_iface(&mut self, actual: &Type, expected: &Type, span: Span) -> bool {
+        if is_assignable(actual, expected) {
+            return true;
+        }
+        if let Type::Named(iface_name) = expected
+            && let Some(iface) = self.interfaces.get(iface_name).cloned()
+        {
+            match self.check_satisfies_interface(actual, iface_name, &iface) {
+                Ok(()) => return true,
+                Err(reason) => {
+                    self.error(reason, span);
+                    return true; // already reported specific reason
+                }
+            }
+        }
+        false
+    }
+
+    fn check_satisfies_interface(
+        &self,
+        actual: &Type,
+        iface_name: &str,
+        iface: &InterfaceInfo,
+    ) -> Result<(), String> {
+        let Type::Named(struct_name) = actual else {
+            return Err(format!(
+                "type `{actual}` does not satisfy interface `{iface_name}`"
+            ));
+        };
+        let Some(fields) = self.structs.get(struct_name) else {
+            return Err(format!(
+                "type `{struct_name}` does not satisfy interface `{iface_name}`"
+            ));
+        };
+        for (req_name, req_ty) in &iface.fields {
+            let Some(f) = fields.iter().find(|f| f.name == *req_name) else {
+                return Err(format!(
+                    "type `{struct_name}` does not satisfy interface `{iface_name}`: missing field `{req_name}: {req_ty}`"
+                ));
+            };
+            if f.ty != *req_ty {
+                return Err(format!(
+                    "type `{struct_name}` does not satisfy interface `{iface_name}`: field `{req_name}` has type `{}` (expected `{req_ty}`)",
+                    f.ty
+                ));
+            }
+        }
+        for req_m in &iface.methods {
+            let key = (struct_name.clone(), req_m.name.clone());
+            let Some(m) = self.methods.get(&key) else {
+                return Err(format!(
+                    "type `{struct_name}` does not satisfy interface `{iface_name}`: missing method `{}`",
+                    req_m.name
+                ));
+            };
+            if m.params != req_m.params || m.return_type != req_m.return_type {
+                return Err(format!(
+                    "type `{struct_name}` does not satisfy interface `{iface_name}`: method `{}` has incompatible signature",
+                    req_m.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn error(&mut self, message: String, span: Span) {
@@ -2618,5 +2777,56 @@ function get(u: User): string {
 }
 "#;
         assert!(check_src(bad_opt).is_err());
+    }
+
+    #[test]
+    fn checks_structural_interfaces() {
+        let ok = r#"
+interface Named {
+  name: string
+  greet(self): string
+}
+
+type User = {
+  id!: int
+  name: string
+}
+
+function User.greet(self): string {
+  return `Hi, ${self.name}`
+}
+
+function show(x: Named): void {
+  println(`${x.name}: ${x.greet()}`)
+}
+
+function main(): void {
+  const alice: User = { id: 1, name: "Alice" }
+  show(alice)
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        let missing_method = r#"
+interface Named {
+  name: string
+  greet(self): string
+}
+
+type Bot = {
+  name: string
+}
+
+function show(x: Named): void {
+  println(x.name)
+}
+
+function main(): void {
+  const b: Bot = { name: "R2" }
+  show(b)
+}
+"#;
+        let errs = check_src(missing_method).unwrap_err();
+        assert!(errs[0].message.contains("missing method `greet`"));
     }
 }
