@@ -46,13 +46,12 @@ cc -O2 -std=c11 → native binary
 - Closures/lambdas (`x => expr`), maps, and generics `<T>` are not yet implemented.
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
 - `switch` currently targets discriminated unions with `bool` or `string` literal tags.
-- Error propagation sugar (`?` postfix operator) is not yet implemented.
 
 ## Roadmap
 
 - **v0.2:**
-  - Extend compile-time ARC to structs containing heap fields and cycle handling; single-allocation `nami_format`
-  - Error propagation sugar (`?`) and `interface` contracts
+  - Extend compile-time ARC to structs containing heap fields and cycle handling
+  - `interface` contracts
   - Arrow functions/closures for higher-order array methods (`map`, `filter`, `find`)
   - Fixed-width numeric types (`i32`, `u8`, `f32`)
 - **v0.3:**

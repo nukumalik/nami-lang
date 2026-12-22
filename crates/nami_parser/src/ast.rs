@@ -209,6 +209,13 @@ pub enum ExprKind {
         object: Box<Expr>,
         property: String,
     },
+    OptionalMember {
+        object: Box<Expr>,
+        property: String,
+    },
+    Try {
+        expr: Box<Expr>,
+    },
     Index {
         object: Box<Expr>,
         index: Box<Expr>,

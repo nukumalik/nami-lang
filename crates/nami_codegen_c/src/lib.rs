@@ -105,6 +105,7 @@ impl CGenerator {
         let mut array_defs: Vec<(String, Type)> = Vec::new();
         let mut struct_order: Vec<String> = Vec::new();
         let mut union_order: Vec<String> = Vec::new();
+        let mut opt_struct_types: BTreeSet<String> = BTreeSet::new();
 
         for item in &program.items {
             match item {
@@ -156,6 +157,11 @@ impl CGenerator {
                         .as_ref()
                         .map(resolve_type)
                         .unwrap_or(Type::Void);
+                    if let Type::Nullable(ref inner) = ret
+                        && let Type::Named(ref s_name) = **inner
+                    {
+                        opt_struct_types.insert(s_name.clone());
+                    }
                     if let Type::Array(ref elem) = ret {
                         let name = c_type_name(&ret)?;
                         if array_types.insert(name.clone()) {
@@ -170,6 +176,11 @@ impl CGenerator {
                     }
                     for p in &func.params {
                         let p_ty = resolve_type(&p.ty);
+                        if let Type::Nullable(ref inner) = p_ty
+                            && let Type::Named(ref s_name) = **inner
+                        {
+                            opt_struct_types.insert(s_name.clone());
+                        }
                         if let Type::Array(ref elem) = p_ty {
                             let name = c_type_name(&p_ty)?;
                             if array_types.insert(name.clone()) {
@@ -183,7 +194,7 @@ impl CGenerator {
                             }
                         }
                     }
-                    collect_block_array_types(&func.body, &mut array_types, &mut array_defs)?;
+                    collect_block_array_types(&func.body, &mut array_types, &mut array_defs, &mut opt_struct_types)?;
                     if let Some(ref recv_expr) = func.receiver {
                         let recv_key = type_key(&resolve_type(recv_expr));
                         self.method_returns.insert((recv_key, func.name.clone()), ret);
@@ -306,6 +317,13 @@ impl CGenerator {
                 .map(|(fname, fty)| Ok(format!("{} {fname};", c_type_name(fty)?)))
                 .collect();
             writeln!(self.out, "typedef struct {{ {} }} {s_name};", rendered?.join(" ")).unwrap();
+            if opt_struct_types.contains(s_name) {
+                writeln!(
+                    self.out,
+                    "typedef struct {{ bool has_value; {s_name} value; }} nami_opt_{s_name}_t;"
+                )
+                .unwrap();
+            }
         }
         for u_name in &union_order {
             let info = self.unions.get(u_name).unwrap();
@@ -693,6 +711,85 @@ impl CGenerator {
             } => {
                 match pattern {
                     BindingPattern::Ident(name) => {
+                        if let ExprKind::Try { expr: inner } = &value.kind {
+                            let inner_ty = self.infer_expr(inner);
+                            let inner_c = self.emit_expr(inner)?;
+                            let tmp = self.next_tmp("try");
+                            let inner_c_ty = c_type_name(&inner_ty)?;
+                            self.write_indent();
+                            writeln!(self.out, "const {inner_c_ty} {tmp} = {inner_c};").unwrap();
+
+                            let unwrapped_ty = match &inner_ty {
+                                Type::Tuple(elems)
+                                    if elems.len() == 2
+                                        && matches!(&elems[1], Type::Nullable(e) if **e == Type::Error) =>
+                                {
+                                    let ret_ty = self.current_return_ty.clone();
+                                    let ret_c = c_type_name(&ret_ty)?;
+                                    let zero_c = match &ret_ty {
+                                        Type::Tuple(r) => c_zero_value(&r[0])?,
+                                        _ => "0".to_string(),
+                                    };
+                                    self.write_indent();
+                                    writeln!(self.out, "if ({tmp}.v1.has_value) {{").unwrap();
+                                    self.indent += 1;
+                                    self.emit_all_releases(None);
+                                    self.write_indent();
+                                    writeln!(
+                                        self.out,
+                                        "return ({ret_c}){{ .v0 = {zero_c}, .v1 = {tmp}.v1 }};"
+                                    )
+                                    .unwrap();
+                                    self.indent -= 1;
+                                    self.write_indent();
+                                    writeln!(self.out, "}}").unwrap();
+
+                                    let val_ty = elems[0].clone();
+                                    let decl = format_var_decl(*mutable, &val_ty, name)?;
+                                    self.write_indent();
+                                    writeln!(self.out, "{decl} = {tmp}.v0;").unwrap();
+                                    val_ty
+                                }
+                                Type::Nullable(unwrapped) => {
+                                    let ret_c = c_type_name(&self.current_return_ty)?;
+                                    self.write_indent();
+                                    writeln!(self.out, "if (!{tmp}.has_value) {{").unwrap();
+                                    self.indent += 1;
+                                    self.emit_all_releases(None);
+                                    self.write_indent();
+                                    writeln!(
+                                        self.out,
+                                        "return ({ret_c}){{ .has_value = false }};"
+                                    )
+                                    .unwrap();
+                                    self.indent -= 1;
+                                    self.write_indent();
+                                    writeln!(self.out, "}}").unwrap();
+
+                                    let val_ty = (**unwrapped).clone();
+                                    let decl = format_var_decl(*mutable, &val_ty, name)?;
+                                    self.write_indent();
+                                    writeln!(self.out, "{decl} = {tmp}.value;").unwrap();
+                                    val_ty
+                                }
+                                other => {
+                                    return Err(CodegenError {
+                                        message: format!(
+                                            "`?` codegen does not support type `{other}`"
+                                        ),
+                                    });
+                                }
+                            };
+                            if unwrapped_ty == Type::String {
+                                self.track_arc_var(name.clone());
+                            }
+                            if *mutable && matches!(unwrapped_ty, Type::Array(_)) {
+                                let arr_c = c_type_name(&unwrapped_ty)?;
+                                self.track_arr_arc_var(name.clone(), arr_c);
+                            }
+                            self.define(name.clone(), unwrapped_ty);
+                            return Ok(false);
+                        }
                         if let ExprKind::Switch { subject, arms } = &value.kind {
                             let inferred = self.infer_expr(value);
                             let final_ty = ty.as_ref().map(resolve_type).unwrap_or(inferred);
@@ -1582,6 +1679,56 @@ impl CGenerator {
                     Ok(format!("{obj_c}.{property}"))
                 }
             }
+            ExprKind::OptionalMember { object, property } => {
+                let obj_ty = self.infer_expr(object);
+                let Type::Nullable(inner) = obj_ty else {
+                    return Err(CodegenError {
+                        message: format!("`?.` codegen requires nullable type, got `{obj_ty}`"),
+                    });
+                };
+                let (field_ty, already_nullable) = match (inner.as_ref(), property.as_str()) {
+                    (Type::Error, "message") => (Type::String, false),
+                    (Type::String, "length") => (Type::Int, false),
+                    (Type::Array(_), "length") => (Type::Int, false),
+                    (Type::Named(struct_name), prop) => {
+                        let ft = self
+                            .structs
+                            .get(struct_name)
+                            .and_then(|fields| fields.iter().find(|(n, _)| n == prop))
+                            .map(|(_, t)| t.clone())
+                            .ok_or_else(|| CodegenError {
+                                message: format!("type `{struct_name}` has no member `{prop}`"),
+                            })?;
+                        let is_opt = matches!(ft, Type::Nullable(_));
+                        (ft, is_opt)
+                    }
+                    (other, prop) => {
+                        return Err(CodegenError {
+                            message: format!("type `{other}` has no member `{prop}`"),
+                        });
+                    }
+                };
+                let opt_ty = if already_nullable {
+                    field_ty
+                } else {
+                    Type::Nullable(Box::new(field_ty))
+                };
+                let opt_c = c_type_name(&opt_ty)?;
+                let obj_c = self.emit_expr(object)?;
+                if already_nullable {
+                    Ok(format!(
+                        "({obj_c}.has_value ? {obj_c}.value.{property} : ({opt_c}){{ .has_value = false }})"
+                    ))
+                } else {
+                    Ok(format!(
+                        "({obj_c}.has_value ? ({opt_c}){{ .has_value = true, .value = {obj_c}.value.{property} }} : ({opt_c}){{ .has_value = false }})"
+                    ))
+                }
+            }
+            ExprKind::Try { .. } => Err(CodegenError {
+                message: "`?` is currently supported in `const x = expr?` / `let x = expr?` statements"
+                    .to_string(),
+            }),
             ExprKind::Index { object, index } => {
                 let obj_ty = self.infer_expr(object);
                 let arr_name = c_type_name(&obj_ty)?;
@@ -1697,6 +1844,33 @@ impl CGenerator {
                     _ => Type::Unknown,
                 }
             }
+            ExprKind::OptionalMember { object, property } => {
+                let Type::Nullable(inner) = self.infer_expr(object) else {
+                    return Type::Unknown;
+                };
+                let ft = match (inner.as_ref(), property.as_str()) {
+                    (Type::Error, "message") => Type::String,
+                    (Type::String, "length") => Type::Int,
+                    (Type::Array(_), "length") => Type::Int,
+                    (Type::Named(struct_name), prop) => self
+                        .structs
+                        .get(struct_name)
+                        .and_then(|fields| fields.iter().find(|(n, _)| n == prop))
+                        .map(|(_, t)| t.clone())
+                        .unwrap_or(Type::Unknown),
+                    _ => Type::Unknown,
+                };
+                if matches!(ft, Type::Nullable(_) | Type::Unknown) {
+                    ft
+                } else {
+                    Type::Nullable(Box::new(ft))
+                }
+            }
+            ExprKind::Try { expr: inner } => match self.infer_expr(inner) {
+                Type::Tuple(elems) if elems.len() == 2 => elems[0].clone(),
+                Type::Nullable(unwrapped) => *unwrapped,
+                _ => Type::Unknown,
+            },
             ExprKind::Index { object, .. } => match self.infer_expr(object) {
                 Type::Array(inner) => *inner,
                 _ => Type::Unknown,
@@ -1986,9 +2160,10 @@ fn collect_block_array_types(
     block: &Block,
     seen: &mut BTreeSet<String>,
     defs: &mut Vec<(String, Type)>,
+    opt_structs: &mut BTreeSet<String>,
 ) -> Result<(), CodegenError> {
     for stmt in &block.stmts {
-        collect_stmt_array_types(stmt, seen, defs)?;
+        collect_stmt_array_types(stmt, seen, defs, opt_structs)?;
     }
     Ok(())
 }
@@ -1997,6 +2172,7 @@ fn collect_stmt_array_types(
     stmt: &Stmt,
     seen: &mut BTreeSet<String>,
     defs: &mut Vec<(String, Type)>,
+    opt_structs: &mut BTreeSet<String>,
 ) -> Result<(), CodegenError> {
     match stmt {
         Stmt::VarDecl { ty: Some(annot), .. } => {
@@ -2007,27 +2183,36 @@ fn collect_stmt_array_types(
                     defs.push((name, (**elem).clone()));
                 }
             }
+            if let Type::Nullable(ref inner) = resolved
+                && let Type::Named(ref s_name) = **inner
+            {
+                opt_structs.insert(s_name.clone());
+            }
         }
         Stmt::If {
             then_block,
             else_branch,
             ..
         } => {
-            collect_block_array_types(then_block, seen, defs)?;
+            collect_block_array_types(then_block, seen, defs, opt_structs)?;
             match else_branch {
-                Some(ElseBranch::Block(b)) => collect_block_array_types(b, seen, defs)?,
-                Some(ElseBranch::If(s)) => collect_stmt_array_types(s, seen, defs)?,
+                Some(ElseBranch::Block(b)) => {
+                    collect_block_array_types(b, seen, defs, opt_structs)?
+                }
+                Some(ElseBranch::If(s)) => {
+                    collect_stmt_array_types(s, seen, defs, opt_structs)?
+                }
                 None => {}
             }
         }
         Stmt::While { body, .. } | Stmt::ForOf { body, .. } => {
-            collect_block_array_types(body, seen, defs)?;
+            collect_block_array_types(body, seen, defs, opt_structs)?;
         }
         Stmt::ForClassic { init, body, .. } => {
             if let Some(i) = init {
-                collect_stmt_array_types(i, seen, defs)?;
+                collect_stmt_array_types(i, seen, defs, opt_structs)?;
             }
-            collect_block_array_types(body, seen, defs)?;
+            collect_block_array_types(body, seen, defs, opt_structs)?;
         }
         _ => {}
     }
@@ -2050,6 +2235,7 @@ fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
             Type::Bool => Ok("nami_opt_bool_t".to_string()),
             Type::String => Ok("nami_opt_string_t".to_string()),
             Type::Error => Ok("nami_opt_error_t".to_string()),
+            Type::Named(name) => Ok(format!("nami_opt_{name}_t")),
             other => Err(CodegenError {
                 message: format!("C codegen does not support nullable type `{other}?` yet"),
             }),
@@ -2063,6 +2249,20 @@ fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
         }
         other => Err(CodegenError {
             message: format!("C codegen does not support type `{other}` yet"),
+        }),
+    }
+}
+
+fn c_zero_value(ty: &Type) -> Result<String, CodegenError> {
+    match ty {
+        Type::Int => Ok("INT64_C(0)".to_string()),
+        Type::Float => Ok("0.0".to_string()),
+        Type::Bool => Ok("false".to_string()),
+        Type::String => Ok("nami_str_lit(\"\")".to_string()),
+        Type::Nullable(_) => Ok(format!("({}){{ .has_value = false }}", c_type_name(ty)?)),
+        Type::Named(name) => Ok(format!("({name}){{ 0 }}")),
+        other => Err(CodegenError {
+            message: format!("cannot synthesize zero value for `{other}`"),
         }),
     }
 }

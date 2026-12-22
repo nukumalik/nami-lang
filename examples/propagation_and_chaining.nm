@@ -1,0 +1,58 @@
+type User = {
+  id!: int
+  name: string
+  email?: string
+}
+
+function parseAge(raw: string): [int, Error?] {
+  const n = toInt(raw)
+  if (n == null) {
+    return [0, Error(`invalid age: ${raw}`)]
+  }
+  return [n, null]
+}
+
+function doubleAge(raw: string): [int, Error?] {
+  const age = parseAge(raw)?
+  return [age * 2, null]
+}
+
+function parsePlusOne(raw: string): int? {
+  const n = toInt(raw)?
+  return n + 1
+}
+
+function getEmail(user: User?): string {
+  return user?.email ?? "none"
+}
+
+function getName(user: User?): string {
+  return user?.name ?? "guest"
+}
+
+function main(): void {
+  const [okAge, err1] = doubleAge("21")
+  if (err1 != null) {
+    println(err1.message)
+    return
+  }
+  println(`doubleAge("21") = ${okAge}`)
+
+  const [badAge, err2] = doubleAge("nope")
+  if (err2 != null) {
+    println(`propagated error: ${err2.message}`)
+  } else {
+    println(badAge)
+  }
+
+  println(`parsePlusOne("41") = ${parsePlusOne("41") ?? -1}`)
+  println(`parsePlusOne("xx") = ${parsePlusOne("xx") ?? -1}`)
+
+  const alice: User? = { id: 1, name: "Alice", email: "alice@nami.dev" }
+  const bob: User? = { id: 2, name: "Bob" }
+  const nobody: User? = null
+
+  println(`alice: ${getName(alice)} <${getEmail(alice)}>`)
+  println(`bob: ${getName(bob)} <${getEmail(bob)}>`)
+  println(`nobody: ${getName(nobody)} <${getEmail(nobody)}>`)
+}

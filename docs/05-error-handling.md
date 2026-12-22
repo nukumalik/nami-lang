@@ -18,6 +18,40 @@ const n = toInt("42") ?? 0         // type: int
 const fallback = toInt("abc") ?? 99 // value: 99
 ```
 
+### Optional Chaining (`?.`)
+
+Safely read fields on nullable structs (`User?`), `Error?`, `string?`, or `T[]?`. Results are automatically flattened (so `user?.email` where `email?: string` has type `string?`, never `string??`):
+
+```typescript
+function getEmail(user: User?): string {
+  return user?.email ?? "none"
+}
+
+function getName(user: User?): string {
+  return user?.name ?? "guest"
+}
+```
+
+## Error Propagation (`?`)
+
+Use postfix `?` inside `const x = expr?` / `let x = expr?` to unwrap and propagate errors or `null` with zero runtime overhead:
+
+- On `[T, Error?]` inside a function returning `[U, Error?]`: returns `[zero(U), err]` early if `err != null`.
+- On `T?` inside a function returning `U?`: returns `null` early if the value is `null`.
+- All live ARC-managed locals in scope are released automatically before returning early.
+
+```typescript
+function doubleAge(raw: string): [int, Error?] {
+  const age = parseAge(raw)?
+  return [age * 2, null]
+}
+
+function parsePlusOne(raw: string): int? {
+  const n = toInt(raw)?
+  return n + 1
+}
+```
+
 ## Go-Style `[val, err]` Tuples
 
 Functions that can fail return a tuple `[T, Error?]`. When destructured with `const [age, err] = parseAge(raw)`:

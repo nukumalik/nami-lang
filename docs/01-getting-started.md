@@ -80,3 +80,4 @@ Hello, John Doe!
 | `examples/arrays_and_loops.nm` | `T[]` arrays, bounds checks, `for..of`, classic `for` |
 | `examples/dynamic_arrays.nm` | Dynamic array methods (`push`, `pop`, `unshift`, `shift`, `contains`, `indexOf`, `reverse`, `clear`, `join`), `break`/`continue` |
 | `examples/arc_strings.nm` | Compile-time ARC for heap strings (reassignment, copy, move, loop release) |
+| `examples/propagation_and_chaining.nm` | Error propagation (`?`) for `[T, Error?]` and `T?`, optional chaining (`?.`) |

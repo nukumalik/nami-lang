@@ -858,6 +858,30 @@ impl Parser {
                     };
                     continue;
                 }
+                TokenKind::QuestionDot => {
+                    self.advance();
+                    let (property, end_span) = self.expect_ident("optional member name")?;
+                    let span = lhs.span.merge(end_span);
+                    lhs = Expr {
+                        kind: ExprKind::OptionalMember {
+                            object: Box::new(lhs),
+                            property,
+                        },
+                        span,
+                    };
+                    continue;
+                }
+                TokenKind::Question => {
+                    let q_tok = self.advance();
+                    let span = lhs.span.merge(q_tok.span);
+                    lhs = Expr {
+                        kind: ExprKind::Try {
+                            expr: Box::new(lhs),
+                        },
+                        span,
+                    };
+                    continue;
+                }
                 TokenKind::LBracket => {
                     self.advance();
                     let index = self.parse_expr(0)?;
@@ -1373,5 +1397,28 @@ function main(): void {
         ));
         assert!(matches!(&f.body.stmts[1], Stmt::ForOf { binding, .. } if binding == "n"));
         assert!(matches!(&f.body.stmts[2], Stmt::ForClassic { .. }));
+    }
+
+    #[test]
+    fn parses_error_propagation_and_optional_chaining() {
+        let src = r#"
+function run(raw: string, user: User?): [int, Error?] {
+  const age = parseAge(raw)?
+  const email = user?.email ?? "none"
+  println(email)
+  return [age, null]
+}
+"#;
+        let program = parse(src).expect("should parse ? and ?.");
+        let Item::Function(f) = &program.items[0] else {
+            panic!("expected Function");
+        };
+        assert!(matches!(
+            &f.body.stmts[0],
+            Stmt::VarDecl {
+                value: Expr { kind: ExprKind::Try { .. }, .. },
+                ..
+            }
+        ));
     }
 }

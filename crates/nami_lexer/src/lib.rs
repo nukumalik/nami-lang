@@ -67,6 +67,7 @@ pub enum TokenKind {
     Comma,
     Dot,
     Question,
+    QuestionDot,    // ?.
     DoubleQuestion, // ??
     Pipe,           // |
     Arrow,          // =>
@@ -315,6 +316,9 @@ impl<'a> Lexer<'a> {
                 if self.peek() == Some('?') {
                     self.advance();
                     TokenKind::DoubleQuestion
+                } else if self.peek() == Some('.') {
+                    self.advance();
+                    TokenKind::QuestionDot
                 } else {
                     TokenKind::Question
                 }

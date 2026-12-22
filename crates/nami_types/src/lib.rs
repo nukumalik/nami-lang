@@ -896,7 +896,11 @@ impl TypeChecker {
             return Type::Array(elem_ty.clone());
         }
         if let ExprKind::ObjectLit(entries) = &expr.kind {
-            let Some(Type::Named(type_name)) = expected else {
+            let expected_inner = match expected {
+                Some(Type::Nullable(inner)) => Some(inner.as_ref()),
+                other => other,
+            };
+            let Some(Type::Named(type_name)) = expected_inner else {
                 self.error(
                     "object literal requires a target struct or union type annotation (e.g. `const u: User = { ... }`)"
                         .to_string(),
@@ -1665,6 +1669,104 @@ impl TypeChecker {
                     }
                 }
             }
+            ExprKind::OptionalMember { object, property } => {
+                let obj_ty = self.check_expr(object);
+                let inner_ty = match obj_ty {
+                    Type::Nullable(inner) => *inner,
+                    Type::Unknown => return Type::Unknown,
+                    other => {
+                        self.error(
+                            format!("`?.` requires a nullable type, found `{other}` (use `.{property}` instead)"),
+                            expr.span,
+                        );
+                        return Type::Unknown;
+                    }
+                };
+                let field_ty = match (inner_ty, property.as_str()) {
+                    (Type::Error, "message") => Type::String,
+                    (Type::String, "length") => Type::Int,
+                    (Type::Array(_), "length") => Type::Int,
+                    (Type::Named(struct_name), prop) => {
+                        let Some(fields) = self.structs.get(&struct_name) else {
+                            self.error(format!("unknown type `{struct_name}`"), expr.span);
+                            return Type::Unknown;
+                        };
+                        if let Some(field) = fields.iter().find(|f| f.name == prop) {
+                            field.ty.clone()
+                        } else {
+                            self.error(
+                                format!("type `{struct_name}` has no member `{prop}`"),
+                                expr.span,
+                            );
+                            return Type::Unknown;
+                        }
+                    }
+                    (Type::Unknown, _) => return Type::Unknown,
+                    (other, prop) => {
+                        self.error(
+                            format!("type `{other}` has no member `{prop}`"),
+                            expr.span,
+                        );
+                        return Type::Unknown;
+                    }
+                };
+                // Auto-flatten: `User?.email` (where `email?: string`) becomes `string?`, not `string??`
+                if matches!(field_ty, Type::Nullable(_)) {
+                    field_ty
+                } else {
+                    Type::Nullable(Box::new(field_ty))
+                }
+            }
+            ExprKind::Try { expr: inner } => {
+                let inner_ty = self.check_expr(inner);
+                if inner_ty == Type::Unknown {
+                    return Type::Unknown;
+                }
+                match inner_ty {
+                    Type::Tuple(elems)
+                        if elems.len() == 2
+                            && matches!(&elems[1], Type::Nullable(e) if **e == Type::Error) =>
+                    {
+                        let ret_ok = matches!(
+                            &self.current_return,
+                            Type::Tuple(r)
+                                if r.len() == 2
+                                    && matches!(&r[1], Type::Nullable(e) if **e == Type::Error)
+                        );
+                        if !ret_ok {
+                            self.error(
+                                format!(
+                                    "`?` on `[T, Error?]` requires the enclosing function to return `[U, Error?]`, found `{}`",
+                                    self.current_return
+                                ),
+                                expr.span,
+                            );
+                            return Type::Unknown;
+                        }
+                        elems[0].clone()
+                    }
+                    Type::Nullable(unwrapped) => {
+                        if !matches!(&self.current_return, Type::Nullable(_)) {
+                            self.error(
+                                format!(
+                                    "`?` on nullable `{unwrapped}?` requires the enclosing function to return a nullable type `U?`, found `{}`",
+                                    self.current_return
+                                ),
+                                expr.span,
+                            );
+                            return Type::Unknown;
+                        }
+                        *unwrapped
+                    }
+                    other => {
+                        self.error(
+                            format!("`?` can only be applied to `[T, Error?]` or `T?`, found `{other}`"),
+                            expr.span,
+                        );
+                        Type::Unknown
+                    }
+                }
+            }
             ExprKind::Index { object, index } => {
                 let obj_ty = self.check_expr(object);
                 let idx_ty = self.check_expr(index);
@@ -1918,7 +2020,9 @@ fn expr_mutates_self(
             expr_mutates_self(left, recv_key, mutating)
                 || expr_mutates_self(right, recv_key, mutating)
         }
-        ExprKind::Member { object, .. } => expr_mutates_self(object, recv_key, mutating),
+        ExprKind::Member { object, .. }
+        | ExprKind::OptionalMember { object, .. }
+        | ExprKind::Try { expr: object } => expr_mutates_self(object, recv_key, mutating),
         ExprKind::Tuple(elems) => elems.iter().any(|e| expr_mutates_self(e, recv_key, mutating)),
         ExprKind::ObjectLit(entries) => entries
             .iter()
@@ -2445,5 +2549,74 @@ function main(): void {
 "#;
         let errs = check_src(bad_clear).unwrap_err();
         assert!(errs[0].message.contains("mutating method"));
+    }
+
+    #[test]
+    fn checks_error_propagation_and_optional_chaining() {
+        let ok = r#"
+type User = {
+  id!: int
+  name: string
+  email?: string
+}
+
+function parseAge(raw: string): [int, Error?] {
+  const n = toInt(raw)
+  if (n == null) {
+    return [0, Error("invalid")]
+  }
+  return [n, null]
+}
+
+function doubleAge(raw: string): [int, Error?] {
+  const age = parseAge(raw)?
+  return [age * 2, null]
+}
+
+function parsePlusOne(raw: string): int? {
+  const n = toInt(raw)?
+  return n + 1
+}
+
+function getEmail(user: User?): string {
+  return user?.email ?? "none"
+}
+
+function getName(user: User?): string {
+  return user?.name ?? "guest"
+}
+
+function main(): void {
+  const [d, err] = doubleAge("21")
+  if (err != null) {
+    println(err.message)
+    return
+  }
+  println(d)
+  println(parsePlusOne("41") ?? 0)
+  const u: User? = null
+  println(getEmail(u))
+  println(getName(u))
+}
+"#;
+        assert!(check_src(ok).is_ok());
+
+        // `?` in a `void` function must fail
+        let bad_try = r#"
+function main(): void {
+  const n = toInt("1")?
+  println(n)
+}
+"#;
+        assert!(check_src(bad_try).is_err());
+
+        // `?.` on non-nullable struct must fail
+        let bad_opt = r#"
+type User = { name: string }
+function get(u: User): string {
+  return u?.name ?? "x"
+}
+"#;
+        assert!(check_src(bad_opt).is_err());
     }
 }
