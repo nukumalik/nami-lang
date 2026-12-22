@@ -38,7 +38,13 @@ impl std::error::Error for CodegenError {}
 
 pub fn emit_c(program: &Program) -> Result<String, CodegenError> {
     let mut cg = CGenerator::new();
-    cg.generate(program)?;
+    cg.generate(program, false)?;
+    Ok(cg.out)
+}
+
+pub fn emit_c_tests(program: &Program) -> Result<String, CodegenError> {
+    let mut cg = CGenerator::new();
+    cg.generate(program, true)?;
     Ok(cg.out)
 }
 
@@ -80,6 +86,8 @@ struct CGenerator {
     loop_continue_labels: Vec<Option<String>>,
     narrowed_non_null: HashSet<String>,
     in_main: bool,
+    test_mode: bool,
+    in_test_fn: bool,
     self_is_ptr: bool,
     current_return_ty: Type,
     tmp_counter: usize,
@@ -107,6 +115,8 @@ impl CGenerator {
             loop_continue_labels: Vec::new(),
             narrowed_non_null: HashSet::new(),
             in_main: false,
+            test_mode: false,
+            in_test_fn: false,
             self_is_ptr: false,
             current_return_ty: Type::Void,
             tmp_counter: 0,
@@ -119,7 +129,8 @@ impl CGenerator {
         format!("_{prefix}_{id}")
     }
 
-    fn generate(&mut self, program: &Program) -> Result<(), CodegenError> {
+    fn generate(&mut self, program: &Program, test_mode: bool) -> Result<(), CodegenError> {
+        self.test_mode = test_mode;
         self.mutating_methods = infer_mutating_methods(program);
 
         // Register builtins + user function return types
@@ -335,6 +346,18 @@ impl CGenerator {
                             func.params.iter().map(|p| resolve_type(&p.ty)).collect(),
                         );
                         self.fn_returns.insert(func.name.clone(), ret);
+                    }
+                }
+                Item::TestDecl(td) => {
+                    if test_mode {
+                        collect_block_composite_types(
+                            &td.body,
+                            &mut array_types,
+                            &mut array_defs,
+                            &mut map_types,
+                            &mut map_defs,
+                            &mut opt_struct_types,
+                        )?;
                     }
                 }
             }
@@ -1101,6 +1124,9 @@ impl CGenerator {
             "static inline void nami_exit(int64_t code) {{ exit((int)code); }}"
         )
         .unwrap();
+        if test_mode {
+            writeln!(self.out, "static bool nami_test_failed = false;").unwrap();
+        }
         writeln!(self.out).unwrap();
 
         // Forward declarations for non-main user functions
@@ -1127,15 +1153,76 @@ impl CGenerator {
         let mut array_defs_extra: Vec<(String, Type)> = Vec::new();
         let main_out_header = array_defs_buf;
         let mut first_fn = true;
+        let mut test_names: Vec<String> = Vec::new();
         for item in &program.items {
-            let Item::Function(func) = item else {
-                continue;
-            };
-            if !first_fn {
-                writeln!(self.out).unwrap();
+            match item {
+                Item::Function(func) => {
+                    if test_mode && func.receiver.is_none() && func.name == "main" {
+                        continue;
+                    }
+                    if !first_fn {
+                        writeln!(self.out).unwrap();
+                    }
+                    first_fn = false;
+                    self.emit_function(func)?;
+                }
+                Item::TestDecl(td) if test_mode => {
+                    if !first_fn {
+                        writeln!(self.out).unwrap();
+                    }
+                    first_fn = false;
+                    let idx = test_names.len();
+                    test_names.push(td.name.clone());
+                    writeln!(self.out, "static void nami_test_{idx}(void) {{").unwrap();
+                    self.indent += 1;
+                    self.in_main = false;
+                    self.in_test_fn = true;
+                    self.current_return_ty = Type::Void;
+                    self.narrowed_non_null.clear();
+                    self.push_scope();
+                    let always_returns = self.emit_block_stmts(&td.body)?;
+                    if !always_returns {
+                        self.emit_top_scope_releases();
+                    }
+                    self.pop_scope();
+                    self.in_test_fn = false;
+                    self.indent -= 1;
+                    writeln!(self.out, "}}").unwrap();
+                }
+                _ => {}
             }
-            first_fn = false;
-            self.emit_function(func)?;
+        }
+        if test_mode {
+            writeln!(self.out).unwrap();
+            writeln!(self.out, "int main(int _nami_argc, char** _nami_argv) {{").unwrap();
+            writeln!(self.out, "    nami_argc = _nami_argc;").unwrap();
+            writeln!(self.out, "    nami_argv = _nami_argv;").unwrap();
+            writeln!(self.out, "    int _passed = 0;").unwrap();
+            writeln!(self.out, "    int _failed = 0;").unwrap();
+            for (idx, tname) in test_names.iter().enumerate() {
+                let esc = escape_c_string(tname);
+                writeln!(self.out, "    nami_test_failed = false;").unwrap();
+                writeln!(self.out, "    nami_test_{idx}();").unwrap();
+                writeln!(
+                    self.out,
+                    "    if (nami_test_failed) {{ _failed++; fprintf(stderr, \"FAIL %s\\n\", {esc}); }} else {{ _passed++; printf(\"PASS %s\\n\", {esc}); }}"
+                )
+                .unwrap();
+            }
+            writeln!(
+                self.out,
+                "    printf(\"\\n%d passed, %d failed\\n\", _passed, _failed);"
+            )
+            .unwrap();
+            writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
+            writeln!(
+                self.out,
+                "    fprintf(stderr, \"ARC_LIVE=%\" PRId64 \"\\n\", nami_arc_live);"
+            )
+            .unwrap();
+            writeln!(self.out, "#endif").unwrap();
+            writeln!(self.out, "    return _failed == 0 ? 0 : 1;").unwrap();
+            writeln!(self.out, "}}").unwrap();
         }
         let fn_defs_buf = std::mem::take(&mut self.out);
         self.out = main_out_header;

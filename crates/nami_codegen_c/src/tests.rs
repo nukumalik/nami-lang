@@ -638,3 +638,57 @@ function main(): void {
     assert!(c.contains("nami_arr_int_t_get(nums, i)"));
     assert!(c.contains("for (int64_t _i_0 = 0; _i_0 < nums.length; _i_0++)"));
 }
+
+#[test]
+fn test_runner_executes_and_reports_pass_fail_with_zero_leaks() {
+    let src = r#"
+function doubleIt(x: int): int {
+  return x * 2
+}
+
+test "passing test" {
+  const s = `val=${doubleIt(21)}`
+  assertEq(s, "val=42")
+  assert(doubleIt(3) == 6)
+}
+
+test "failing test" {
+  const s = `got=${doubleIt(5)}`
+  assertEq(s, "got=999")
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c_tests(&program).unwrap();
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_test_runner_{pid}.c");
+    let bin_path = format!("/tmp/nami_test_runner_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for test runner");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "expected non-zero exit when a test fails"
+    );
+    assert!(stdout.contains("PASS passing test"), "stdout: {stdout}");
+    assert!(stdout.contains("1 passed, 1 failed"), "stdout: {stdout}");
+    assert!(stderr.contains("FAIL failing test"), "stderr: {stderr}");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}

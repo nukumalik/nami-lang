@@ -1,0 +1,27 @@
+function add(a: int, b: int): int {
+  return a + b
+}
+
+function greet(name: string): string {
+  return `Hello, ${name}!`
+}
+
+function main(): void {
+  println("Run `nami test examples/tests_demo.nm` to execute tests!")
+}
+
+test "math addition works" {
+  assertEq(add(2, 3), 5)
+  assertEq(add(-1, 1), 0)
+  assert(add(10, 5) > 10, "sum should exceed 10")
+}
+
+test "string interpolation works" {
+  assertEq(greet("Nami"), "Hello, Nami!")
+  assert(greet("World").length == 13)
+}
+
+test "booleans and floats" {
+  assertEq(true, true)
+  assertEq(1.5 + 2.5, 4.0)
+}

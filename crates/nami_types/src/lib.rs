@@ -573,13 +573,19 @@ impl TypeChecker {
             }
         }
 
-        // Pass 2: type-check function & method bodies
+        // Pass 2: type-check function, method, and test bodies
         for (idx, item) in program.items.iter().enumerate() {
             self.current_item = Some(idx);
-            let Item::Function(func) = item else {
-                continue;
-            };
-            self.check_function(func);
+            match item {
+                Item::Function(func) => self.check_function(func),
+                Item::TestDecl(td) => {
+                    self.current_return = Type::Void;
+                    self.push_scope();
+                    self.check_block(&td.body);
+                    self.pop_scope();
+                }
+                _ => {}
+            }
         }
         self.current_item = None;
     }

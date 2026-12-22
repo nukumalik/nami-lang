@@ -10,7 +10,7 @@ use std::{env, fs, process};
 mod diagnostics;
 
 use diagnostics::format_diagnostic;
-use nami_codegen_c::emit_c;
+use nami_codegen_c::{emit_c, emit_c_tests};
 use nami_lexer::Lexer;
 use nami_parser::ast::{Item, Program};
 use nami_parser::parse;
@@ -19,7 +19,9 @@ use nami_types::{check, monomorphize};
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: nami <lex|parse|check|emit-c|build|run> [file.nm] [-o <output>]");
+        eprintln!(
+            "Usage: nami <lex|parse|check|emit-c|build|run|test> [file.nm|dir] [-o <output>]"
+        );
         process::exit(1);
     }
 
@@ -31,6 +33,7 @@ fn main() {
     };
     let path_buf = match explicit_path {
         Some(p) => p,
+        None if cmd == "test" => PathBuf::from("."),
         None if matches!(cmd, "check" | "emit-c" | "build" | "run") => resolve_default_entry(),
         None => {
             eprintln!("Usage: nami {cmd} <file.nm>");
@@ -106,9 +109,67 @@ fn main() {
             let _ = fs::remove_file(&tmp_bin);
             process::exit(status.code().unwrap_or(1));
         }
+        "test" => {
+            let mut files = Vec::new();
+            if path.is_dir() {
+                if let Ok(entries) = fs::read_dir(path) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("nm") {
+                            files.push(p);
+                        }
+                    }
+                }
+                files.sort();
+            } else {
+                files.push(path.to_path_buf());
+            }
+            let mut ran_any = false;
+            let mut any_failed = false;
+            for f in &files {
+                let program = load_and_check(f);
+                let has_tests = program
+                    .items
+                    .iter()
+                    .any(|it| matches!(it, Item::TestDecl(_)));
+                if !has_tests {
+                    if !path.is_dir() {
+                        println!("No `test` blocks found in {}", f.display());
+                    }
+                    continue;
+                }
+                ran_any = true;
+                println!("=== Testing {} ===", f.display());
+                let c_code = match emit_c_tests(&program) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        eprintln!("{}", err);
+                        process::exit(1);
+                    }
+                };
+                let stem = f
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("nami_test");
+                let tmp_bin = reserve_temp_path(&format!("nami_test_{stem}"), "");
+                build_native(&c_code, &tmp_bin);
+                let status = Command::new(&tmp_bin).status();
+                let _ = fs::remove_file(&tmp_bin);
+                match status {
+                    Ok(s) if s.success() => {}
+                    _ => any_failed = true,
+                }
+            }
+            if !ran_any && path.is_dir() {
+                println!("No `test` blocks found in {}", path.display());
+            }
+            if any_failed {
+                process::exit(1);
+            }
+        }
         other => {
             eprintln!(
-                "Unknown command `{}`. Expected `lex`, `parse`, `check`, `emit-c`, `build`, or `run`.",
+                "Unknown command `{}`. Expected `lex`, `parse`, `check`, `emit-c`, `build`, `run`, or `test`.",
                 other
             );
             process::exit(1);

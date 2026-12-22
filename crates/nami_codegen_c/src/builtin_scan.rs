@@ -16,8 +16,10 @@ pub struct UsedBuiltins {
 pub fn collect_used_builtins(program: &Program) -> UsedBuiltins {
     let mut used = UsedBuiltins::default();
     for item in &program.items {
-        if let Item::Function(func) = item {
-            scan_block(&func.body, &mut used);
+        match item {
+            Item::Function(func) => scan_block(&func.body, &mut used),
+            Item::TestDecl(td) => scan_block(&td.body, &mut used),
+            _ => {}
         }
     }
     used

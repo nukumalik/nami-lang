@@ -747,6 +747,102 @@ impl CGenerator {
             }
             Stmt::Expr(expr) => {
                 if let ExprKind::Call { callee, args } = &expr.kind
+                    && let ExprKind::Ident(fn_name) = &callee.kind
+                {
+                    if fn_name == "assert" {
+                        let cond_c = self.emit_expr(&args[0])?;
+                        let msg_c = if args.len() == 2 {
+                            format!("({}).ptr", self.emit_expr(&args[1])?)
+                        } else {
+                            "\"assertion failed\"".to_string()
+                        };
+                        self.write_indent();
+                        writeln!(self.out, "if (!({cond_c})) {{").unwrap();
+                        self.indent += 1;
+                        self.write_indent();
+                        writeln!(
+                            self.out,
+                            "fprintf(stderr, \"  assert failed: %s\\n\", {msg_c});"
+                        )
+                        .unwrap();
+                        if self.in_test_fn {
+                            self.write_indent();
+                            writeln!(self.out, "nami_test_failed = true;").unwrap();
+                            self.emit_all_releases(None);
+                            self.write_indent();
+                            writeln!(self.out, "return;").unwrap();
+                        } else {
+                            self.write_indent();
+                            writeln!(self.out, "exit(1);").unwrap();
+                        }
+                        self.indent -= 1;
+                        self.write_indent();
+                        writeln!(self.out, "}}").unwrap();
+                        return Ok(false);
+                    }
+                    if fn_name == "assertEq" {
+                        let lt = self.infer_expr(&args[0]);
+                        let lhs_c = self.emit_expr(&args[0])?;
+                        let rhs_c = self.emit_expr(&args[1])?;
+                        let tmp_l = self.next_tmp("aeq_l");
+                        let tmp_r = self.next_tmp("aeq_r");
+                        let ty_c = c_type_name(&lt)?;
+                        self.write_indent();
+                        writeln!(self.out, "const {ty_c} {tmp_l} = {lhs_c};").unwrap();
+                        self.write_indent();
+                        writeln!(self.out, "const {ty_c} {tmp_r} = {rhs_c};").unwrap();
+                        let (neq_expr, fmt_fail) = match lt {
+                            Type::String => (
+                                format!("strcmp({tmp_l}.ptr, {tmp_r}.ptr) != 0"),
+                                format!(
+                                    "fprintf(stderr, \"  assertEq failed: got \\\"%s\\\", expected \\\"%s\\\"\\n\", {tmp_l}.ptr, {tmp_r}.ptr);"
+                                ),
+                            ),
+                            Type::Int => (
+                                format!("{tmp_l} != {tmp_r}"),
+                                format!(
+                                    "fprintf(stderr, \"  assertEq failed: got %\" PRId64 \", expected %\" PRId64 \"\\n\", {tmp_l}, {tmp_r});"
+                                ),
+                            ),
+                            Type::Float => (
+                                format!("{tmp_l} != {tmp_r}"),
+                                format!(
+                                    "fprintf(stderr, \"  assertEq failed: got %g, expected %g\\n\", {tmp_l}, {tmp_r});"
+                                ),
+                            ),
+                            Type::Bool => (
+                                format!("{tmp_l} != {tmp_r}"),
+                                format!(
+                                    "fprintf(stderr, \"  assertEq failed: got %s, expected %s\\n\", ({tmp_l}) ? \"true\" : \"false\", ({tmp_r}) ? \"true\" : \"false\");"
+                                ),
+                            ),
+                            _ => (
+                                "false".to_string(),
+                                "fprintf(stderr, \"  assertEq failed\\n\");".to_string(),
+                            ),
+                        };
+                        self.write_indent();
+                        writeln!(self.out, "if ({neq_expr}) {{").unwrap();
+                        self.indent += 1;
+                        self.write_indent();
+                        writeln!(self.out, "{fmt_fail}").unwrap();
+                        if self.in_test_fn {
+                            self.write_indent();
+                            writeln!(self.out, "nami_test_failed = true;").unwrap();
+                            self.emit_all_releases(None);
+                            self.write_indent();
+                            writeln!(self.out, "return;").unwrap();
+                        } else {
+                            self.write_indent();
+                            writeln!(self.out, "exit(1);").unwrap();
+                        }
+                        self.indent -= 1;
+                        self.write_indent();
+                        writeln!(self.out, "}}").unwrap();
+                        return Ok(false);
+                    }
+                }
+                if let ExprKind::Call { callee, args } = &expr.kind
                     && let ExprKind::Member { object, property } = &callee.kind
                     && property == "forEach"
                     && args.len() == 1

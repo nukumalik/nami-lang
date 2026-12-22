@@ -1110,6 +1110,61 @@ impl TypeChecker {
                 ) {
                     return self.check_conversion_builtin(fn_name, args, expr.span);
                 }
+                if fn_name == "assert" {
+                    if args.is_empty() || args.len() > 2 {
+                        self.error(
+                            format!("`assert` expects 1 or 2 arguments, found {}", args.len()),
+                            expr.span,
+                        );
+                        return Type::Void;
+                    }
+                    let cond_ty = self.check_expr(&args[0]);
+                    if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                        self.error(
+                            format!("`assert` condition must be `bool`, found `{cond_ty}`"),
+                            args[0].span,
+                        );
+                    }
+                    if args.len() == 2 {
+                        let msg_ty = self.check_expr(&args[1]);
+                        if msg_ty != Type::String && msg_ty != Type::Unknown {
+                            self.error(
+                                format!("`assert` message must be `string`, found `{msg_ty}`"),
+                                args[1].span,
+                            );
+                        }
+                    }
+                    return Type::Void;
+                }
+                if fn_name == "assertEq" {
+                    if args.len() != 2 {
+                        self.error(
+                            format!("`assertEq` expects 2 arguments, found {}", args.len()),
+                            expr.span,
+                        );
+                        return Type::Void;
+                    }
+                    let lt = self.check_expr(&args[0]);
+                    let rt = self.check_expr(&args[1]);
+                    if lt != Type::Unknown && rt != Type::Unknown {
+                        if !matches!(lt, Type::Int | Type::Float | Type::Bool | Type::String) {
+                            self.error(
+                                format!(
+                                    "`assertEq` supports `int`, `float`, `bool`, or `string`, found `{lt}`"
+                                ),
+                                args[0].span,
+                            );
+                        } else if lt != rt {
+                            self.error(
+                                format!(
+                                    "`assertEq` operands must have the same type: found `{lt}` and `{rt}`"
+                                ),
+                                expr.span,
+                            );
+                        }
+                    }
+                    return Type::Void;
+                }
                 let Some(sig) = self.functions.get(fn_name).cloned() else {
                     self.error(format!("undefined function `{fn_name}`"), callee.span);
                     return Type::Unknown;

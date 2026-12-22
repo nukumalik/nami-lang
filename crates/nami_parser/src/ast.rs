@@ -17,9 +17,17 @@ pub struct ImportDecl {
 pub enum Item {
     Import(ImportDecl),
     Function(FunctionDecl),
+    TestDecl(TestDecl),
     TypeDecl(TypeDecl),
     UnionDecl(UnionDecl),
     InterfaceDecl(InterfaceDecl),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestDecl {
+    pub name: String,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -5,7 +5,8 @@ use std::fmt;
 use ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, ImportDecl,
     InterfaceDecl, InterfaceMethod, Item, Param, Program, Stmt, StructField, SwitchArm, TagValue,
-    TemplatePart, TypeDecl, TypeExpr, TypeKind, TypeParam, UnaryOp, UnionDecl, UnionVariant,
+    TemplatePart, TestDecl, TypeDecl, TypeExpr, TypeKind, TypeParam, UnaryOp, UnionDecl,
+    UnionVariant,
 };
 use nami_lexer::{Lexer, Span, Token, TokenKind};
 
@@ -123,6 +124,9 @@ impl Parser {
         if self.check(&TokenKind::Import) {
             return Ok(Item::Import(self.parse_import()?));
         }
+        if self.check(&TokenKind::Test) {
+            return Ok(Item::TestDecl(self.parse_test()?));
+        }
         let exported = self.eat(&TokenKind::Export);
         match &self.peek().kind {
             TokenKind::Function => Ok(Item::Function(self.parse_function(exported)?)),
@@ -137,6 +141,27 @@ impl Parser {
                 span: self.peek().span,
             }),
         }
+    }
+
+    fn parse_test(&mut self) -> Result<TestDecl, ParseError> {
+        let kw = self.expect(&TokenKind::Test, "`test`")?;
+        let name_tok = self.advance();
+        let name = match name_tok.kind {
+            TokenKind::StringLit(s) => s,
+            other => {
+                return Err(ParseError {
+                    message: format!("expected test name string literal, found {:?}", other),
+                    span: name_tok.span,
+                });
+            }
+        };
+        let body = self.parse_block()?;
+        let end = body.span;
+        Ok(TestDecl {
+            name,
+            body,
+            span: kw.span.merge(end),
+        })
     }
 
     fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
