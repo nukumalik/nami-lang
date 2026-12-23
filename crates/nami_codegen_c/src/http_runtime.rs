@@ -9,11 +9,7 @@ pub const HTTP_RUNTIME_C: &str = r#"
   #include <netdb.h>
   #include <netinet/tcp.h>
   #include <poll.h>
-  #include <fcntl.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <time.h>
+  #include <sys/socket.h>
   #include <sys/types.h>
   #include <time.h>
   #include <unistd.h>

@@ -140,22 +140,26 @@ def std_specs(bench, default_runs=7, runs_py=3, skip_langs=None):
     return out
 
 
-def json_specs(default_runs=7):
-    d = BENCH_DIR / "json"
+def cargo_bench_specs(bench, rs_label, rs_bin_name, default_runs=7):
+    d = BENCH_DIR / bench
     rs_dir = d / "rust"
-    rs_bin = rs_dir / "target" / "release" / "json_bench"
+    rs_bin = rs_dir / "target" / "release" / rs_bin_name
     specs = [
-        ("Nami (`--release -O2`)", [str(NAMI_BIN), "build", str(d / "bench.nm"), "--release", "-o", "/tmp/json_nami"], ["/tmp/json_nami"], "/tmp/json_nami", default_runs, 1, None),
-        ("C (GCC -O2)", ["cc", "-O2", "-std=c11", str(d / "bench.c"), "-o", "/tmp/json_c"], ["/tmp/json_c"], "/tmp/json_c", default_runs, 1, None),
-        ("Rust (`serde_json`)", ["cargo", "build", "--release", "-q"], [str(rs_bin)], str(rs_bin), default_runs, 1, str(rs_dir)),
+        ("Nami (`--release -O2`)", [str(NAMI_BIN), "build", str(d / "bench.nm"), "--release", "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami", default_runs, 1, None),
+        ("C (GCC -O2)", ["cc", "-O2", "-std=c11", str(d / "bench.c"), "-o", f"/tmp/{bench}_c"], [f"/tmp/{bench}_c"], f"/tmp/{bench}_c", default_runs, 1, None),
+        (rs_label, ["cargo", "build", "--release", "-q", "--offline"], [str(rs_bin)], str(rs_bin), default_runs, 1, str(rs_dir)),
     ]
-    if HAS_GO:
-        specs.append(("Go", ["go", "build", "-o", "/tmp/json_go", str(d / "bench.go")], ["/tmp/json_go"], "/tmp/json_go", default_runs, 1, None))
+    if HAS_GO and (d / "bench.go").exists():
+        specs.append(("Go", ["go", "build", "-o", f"/tmp/{bench}_go", str(d / "bench.go")], [f"/tmp/{bench}_go"], f"/tmp/{bench}_go", default_runs, 1, None))
     specs.extend([
         ("Node.js", None, ["node", str(d / "bench.js")], None, max(3, min(default_runs, 5)), 2, None),
         ("Python 3", None, ["python3", str(d / "bench.py")], None, 3, 1, None),
     ])
     return specs
+
+
+def json_specs(default_runs=7):
+    return cargo_bench_specs("json", "Rust (`serde_json`)", "json_bench", default_runs=default_runs)
 
 
 def run_suite(title, specs, emit):
@@ -261,6 +265,10 @@ def build_header(runs):
         f"- Warm-ups: **2** for Node.js, **1** for native binaries & Python (>1 run). Timed runs: **{runs}** for native, **3–5** for Node.js, **1–3** for slow Python loops.",
         "- Reports **median** and **min–max** wall-clock times (`time.perf_counter()`), **cold/warm compile times**, **stripped binary size**, and **Peak RSS** (`/usr/bin/time -f \"%M\"`).",
         "- **Anti-DCE:** `ref_weak` and `binary_trees` use inline-asm opaque pointer barriers in C (`-O2`) and `std::hint::black_box` in Rust so allocations cannot be elided.",
+        "- **Fair-Play Notes:**",
+        "  - `regex_match`: Nami caches compiled POSIX `regex_t` patterns in a 16-slot LRU cache (`atexit` cleanup). Node.js/Python/Rust/Go compile inside the loop unless cached by their runtimes.",
+        "  - `async_spawn_100k`: Nami `async function` resolves eagerly inline into a `Promise<T>`, whereas Go spawns OS-scheduled goroutines over a channel.",
+        "  - `http_plaintext` / `http_json_echo`: Nami uses a single-threaded non-blocking `poll()` HTTP/1.1 keep-alive event loop (safe for non-atomic ARC, max 1,024 fds, 1,000 req/conn, 5s idle timeout). The C plaintext server also uses non-blocking `poll()` keep-alive.",
         "- Outputs are verified to match identically across all languages.",
         "",
         "## Results Summary",
@@ -390,10 +398,10 @@ def get_suites(runs):
         ("format_spec", "11. Template Format Specifiers (`:06d`, `:04x`, `:.2f`) — 100K", lambda: std_specs("format_spec", default_runs=runs, runs_py=3)),
         ("map", "12. Hash Map (`Map<string, int>`) — 200K insert/get/delete", lambda: std_specs("map", default_runs=runs, runs_py=3)),
         ("array_hof", "13. Array + HOF (`filter`/`map`/`sum`) — 500K elements", lambda: std_specs("array_hof", default_runs=runs, runs_py=3)),
-        ("regex_match", "14. Regex Match & FindAll (POSIX ERE) — 5K iterations", lambda: std_specs("regex_match", default_runs=runs, runs_py=3)),
+        ("regex_match", "14. Regex Match & FindAll (POSIX ERE) — 5K iterations", lambda: cargo_bench_specs("regex_match", "Rust (`regex`)", "regex_match_bench", default_runs=runs)),
         # 4. Real-World Workload & Stdlib
         ("json", "15. JSON Dynamic (`parseJSON` / `toJSON`) — 50K iterations", lambda: json_specs(default_runs=runs)),
-        ("json_typed", "16. JSON Typed (`decodeJSON<T>` / `encodeJSON`) — 50K iterations", lambda: std_specs("json_typed", default_runs=runs, runs_py=3)),
+        ("json_typed", "16. JSON Typed (`decodeJSON<T>` / `encodeJSON`) — 50K iterations", lambda: cargo_bench_specs("json_typed", "Rust (`serde`)", "json_typed_bench", default_runs=runs)),
         ("fs_line_scan", "17. File I/O Line Scan (`50 MB` file)", lambda: std_specs("fs_line_scan", default_runs=runs, runs_py=3)),
         # 5. Async & Concurrency
         ("async_spawn_100k", "18. Async Task Fan-Out (`Promise<T>` / goroutine) — 100K", lambda: std_specs("async_spawn_100k", default_runs=runs, runs_py=3)),

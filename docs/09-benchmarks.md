@@ -24,6 +24,10 @@ All benchmark sources and the automated runner live in [`benchmarks/`](../benchm
 - Warm-ups: **2** for Node.js, **1** for native binaries & Python (>1 run). Timed runs: **5** for native, **3–5** for Node.js, **1–3** for slow Python loops.
 - Reports **median** and **min–max** wall-clock times (`time.perf_counter()`), **cold/warm compile times**, **stripped binary size**, and **Peak RSS** (`/usr/bin/time -f "%M"`).
 - **Anti-DCE:** `ref_weak` and `binary_trees` use inline-asm opaque pointer barriers in C (`-O2`) and `std::hint::black_box` in Rust so allocations cannot be elided.
+- **Fair-Play Notes:**
+  - `regex_match`: Nami caches compiled POSIX `regex_t` patterns in a 16-slot LRU cache (`atexit` cleanup). Node.js/Python/Rust/Go compile inside the loop unless cached by their runtimes.
+  - `async_spawn_100k`: Nami `async function` resolves eagerly inline into a `Promise<T>`, whereas Go spawns OS-scheduled goroutines over a channel.
+  - `http_plaintext` / `http_json_echo`: Nami uses a single-threaded non-blocking `poll()` HTTP/1.1 keep-alive event loop (safe for non-atomic ARC, max 1,024 fds, 1,000 req/conn, 5s idle timeout). The C plaintext server also uses non-blocking `poll()` keep-alive.
 - Outputs are verified to match identically across all languages.
 
 ## Results Summary
@@ -214,11 +218,12 @@ Expected output: `187499500000`
 
 | Language | Median Time | Min–Max | Cold Compile | Warm Compile | Binary (stripped) | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Python 3 | 27.84 ms | 27.04–28.77 ms | — | — | — | 11,388 KB | 2.35× faster |
-| Node.js | 30.37 ms | 30.36–36.45 ms | — | — | — | 56,012 KB | 2.15× faster |
-| Go | 46.67 ms | 45.84–47.84 ms | 130.3 ms | 49.1 ms | 1,855.8 KB | 8,284 KB | 1.40× faster |
-| C (GCC -O2) | 62.83 ms | 61.84–64.03 ms | 69.7 ms | 67.2 ms | 14.1 KB | 2,092 KB | 1.04× faster |
-| **Nami (`--release -O2`)** | **65.41 ms** | 63.77–66.71 ms | 119.4 ms | 120.0 ms | 14.1 KB | 2,028 KB | 1.00× |
+| **Nami (`--release -O2`)** | **10.73 ms** | 9.95–11.31 ms | 292.4 ms | 293.2 ms | 14.1 KB | 2,028 KB | 1.00× |
+| Python 3 | 42.04 ms | 30.30–58.13 ms | — | — | — | 11,420 KB | 3.92× slower |
+| Node.js | 47.17 ms | 39.79–48.96 ms | — | — | — | 55,872 KB | 4.40× slower |
+| Go | 64.56 ms | 55.51–91.63 ms | 233.4 ms | 73.1 ms | 1,855.8 KB | 7,844 KB | 6.02× slower |
+| C (GCC -O2) | 95.46 ms | 92.50–101.94 ms | 168.5 ms | 143.1 ms | 14.1 KB | 2,092 KB | 8.90× slower |
+| Rust (`regex`) | 257.75 ms | 242.81–305.54 ms | 17162.5 ms | 25.2 ms | 2,035.8 KB | 3,940 KB | 24.03× slower |
 
 Expected output: `5000 315000`
 
@@ -239,11 +244,12 @@ Expected output: `2250000 103`
 
 | Language | Median Time | Min–Max | Cold Compile | Warm Compile | Binary (stripped) | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| C (GCC -O2) | 14.90 ms | 14.59–15.48 ms | 99.3 ms | 106.2 ms | 14.1 KB | 1,900 KB | 3.39× faster |
-| **Nami (`--release -O2`)** | **50.51 ms** | 50.28–54.85 ms | 160.6 ms | 154.3 ms | 30.1 KB | 1,900 KB | 1.00× |
-| Node.js | 81.50 ms | 81.28–84.84 ms | — | — | — | 55,628 KB | 1.61× slower |
-| Go | 133.88 ms | 131.53–138.41 ms | 140.4 ms | 51.6 ms | 1,925.7 KB | 8,184 KB | 2.65× slower |
-| Python 3 | 268.36 ms | 266.38–269.96 ms | — | — | — | 11,424 KB | 5.31× slower |
+| C (GCC -O2) | 14.44 ms | 13.72–18.28 ms | 116.6 ms | 153.8 ms | 14.1 KB | 1,960 KB | 3.64× faster |
+| Rust (`serde`) | 20.81 ms | 18.86–24.98 ms | 5921.6 ms | 29.4 ms | 432.8 KB | 2,532 KB | 2.52× faster |
+| **Nami (`--release -O2`)** | **52.51 ms** | 51.49–56.25 ms | 232.7 ms | 218.6 ms | 30.1 KB | 1,900 KB | 1.00× |
+| Node.js | 92.50 ms | 86.47–109.53 ms | — | — | — | 55,236 KB | 1.76× slower |
+| Go | 167.79 ms | 134.20–182.44 ms | 237.6 ms | 56.0 ms | 1,925.7 KB | 8,112 KB | 3.20× slower |
+| Python 3 | 287.49 ms | 282.66–290.80 ms | — | — | — | 11,448 KB | 5.48× slower |
 
 Expected output: `2250000 103`
 
@@ -286,20 +292,20 @@ Expected output: `8388444 95999621`
 
 | Language | Req/s | p99 Latency | Peak RSS | Binary (stripped) | Notes |
 |---|---:|---:|---:|---:|---|
-| **Nami (`--release -O2`)** | **38,618.6** | 4.36ms | 2,244 KB | 22.1 KB | ok |
-| Go | 28,845.5 | 5.88ms | 14,708 KB | 5,694.2 KB | ok |
-| Node.js | 19,381.4 | 12.94ms | 77,640 KB | — | ok |
-| C (POSIX) | 8,609.7 | 3.16ms | 1,752 KB | 14.1 KB | sock_err=3 |
-| Python 3 | 1,641.5 | 642.69ms | 22,744 KB | — | ok |
+| C (POSIX) | 37,887.2 | 6.48ms | 1,760 KB | 14.1 KB | ok |
+| **Nami (`--release -O2`)** | **36,520.5** | 6.41ms | 2,244 KB | 22.1 KB | ok |
+| Go | 32,176.5 | 3.86ms | 14,836 KB | 5,694.2 KB | sock_err=16 |
+| Node.js | 24,414.8 | 9.42ms | 79,628 KB | — | ok |
+| Python 3 | 1,664.2 | 208.79ms | 20,192 KB | — | ok |
 
 ### 21. HTTP JSON Echo Server (`wrk -t2 -c16 -d3s`, POST `/echo`)
 
 | Language | Req/s | p99 Latency | Peak RSS | Binary (stripped) | Notes |
 |---|---:|---:|---:|---:|---|
-| **Nami (`--release -O2`)** | **33,095.7** | 2.01ms | 16,900 KB | 38.1 KB | ok |
-| Go | 25,987.3 | 2.64ms | 15,536 KB | 5,971.8 KB | ok |
-| Node.js | 16,602.9 | 3.00ms | 77,424 KB | — | ok |
-| Python 3 | 1,502.1 | 371.73ms | 23,032 KB | — | sock_err=1 |
+| **Nami (`--release -O2`)** | **33,005.8** | 4.02ms | 16,792 KB | 38.1 KB | ok |
+| Go | 20,349.0 | 5.81ms | 15,228 KB | 5,971.8 KB | ok |
+| Node.js | 15,711.9 | 2.67ms | 77,028 KB | — | ok |
+| Python 3 | 1,437.2 | 1.36s | 23,144 KB | — | ok |
 
 ## Reproducing
 

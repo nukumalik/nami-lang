@@ -16,19 +16,94 @@ static nami_str_t nami_regex_err_str(int errcode, const regex_t* re) {
     return res;
 }
 
-static inline nami_tuple_bool_opt_error_t regexMatch(nami_str_t pattern, nami_str_t text) {
+#define NAMI_REGEX_CACHE_CAP 16
+
+typedef struct {
+    char* pattern;
+    int flags;
     regex_t re;
-    int rc = regcomp(&re, pattern.ptr ? pattern.ptr : "", REG_EXTENDED | REG_NOSUB);
+    uint64_t stamp;
+    int used;
+} nami_regex_cache_entry_t;
+
+static nami_regex_cache_entry_t nami_regex_cache[NAMI_REGEX_CACHE_CAP];
+static uint64_t nami_regex_cache_clock = 0;
+static int nami_regex_cache_atexit_set = 0;
+
+static void nami_regex_cache_cleanup(void) {
+    for (int i = 0; i < NAMI_REGEX_CACHE_CAP; i++) {
+        if (nami_regex_cache[i].used) {
+            regfree(&nami_regex_cache[i].re);
+            free(nami_regex_cache[i].pattern);
+            nami_regex_cache[i].pattern = NULL;
+            nami_regex_cache[i].used = 0;
+        }
+    }
+}
+
+static int nami_regex_get_compiled(const char* pat, int flags, regex_t** out_re, nami_str_t* err_out) {
+    if (!pat) pat = "";
+    int victim = 0;
+    uint64_t min_stamp = UINT64_MAX;
+    for (int i = 0; i < NAMI_REGEX_CACHE_CAP; i++) {
+        if (nami_regex_cache[i].used) {
+            if (nami_regex_cache[i].flags == flags && strcmp(nami_regex_cache[i].pattern, pat) == 0) {
+                nami_regex_cache[i].stamp = ++nami_regex_cache_clock;
+                *out_re = &nami_regex_cache[i].re;
+                return 0;
+            }
+            if (nami_regex_cache[i].stamp < min_stamp) {
+                min_stamp = nami_regex_cache[i].stamp;
+                victim = i;
+            }
+        } else {
+            victim = i;
+            min_stamp = 0;
+            break;
+        }
+    }
+    regex_t tmp;
+    int rc = regcomp(&tmp, pat, flags);
     if (rc != 0) {
-        nami_str_t em = nami_regex_err_str(rc, &re);
-        regfree(&re);
+        *err_out = nami_regex_err_str(rc, &tmp);
+        regfree(&tmp);
+        return rc;
+    }
+    if (!nami_regex_cache_atexit_set) {
+        atexit(nami_regex_cache_cleanup);
+        nami_regex_cache_atexit_set = 1;
+    }
+    size_t plen = strlen(pat);
+    char* pcopy = (char*)malloc(plen + 1);
+    if (!pcopy) {
+        regfree(&tmp);
+        *err_out = nami_str_lit("out of memory");
+        return -1;
+    }
+    memcpy(pcopy, pat, plen + 1);
+    if (nami_regex_cache[victim].used) {
+        regfree(&nami_regex_cache[victim].re);
+        free(nami_regex_cache[victim].pattern);
+    }
+    nami_regex_cache[victim].pattern = pcopy;
+    nami_regex_cache[victim].flags = flags;
+    nami_regex_cache[victim].re = tmp;
+    nami_regex_cache[victim].stamp = ++nami_regex_cache_clock;
+    nami_regex_cache[victim].used = 1;
+    *out_re = &nami_regex_cache[victim].re;
+    return 0;
+}
+
+static inline nami_tuple_bool_opt_error_t regexMatch(nami_str_t pattern, nami_str_t text) {
+    regex_t* re = NULL;
+    nami_str_t em = nami_str_lit("");
+    if (nami_regex_get_compiled(pattern.ptr, REG_EXTENDED | REG_NOSUB, &re, &em) != 0) {
         return (nami_tuple_bool_opt_error_t){
             .v0 = false,
             .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = em } }
         };
     }
-    int m = regexec(&re, text.ptr ? text.ptr : "", 0, NULL, 0);
-    regfree(&re);
+    int m = regexec(re, text.ptr ? text.ptr : "", 0, NULL, 0);
     return (nami_tuple_bool_opt_error_t){
         .v0 = (m == 0),
         .v1 = (nami_opt_error_t){ .has_value = false }
@@ -36,11 +111,9 @@ static inline nami_tuple_bool_opt_error_t regexMatch(nami_str_t pattern, nami_st
 }
 
 static inline nami_tuple_opt_string_opt_error_t regexFind(nami_str_t pattern, nami_str_t text) {
-    regex_t re;
-    int rc = regcomp(&re, pattern.ptr ? pattern.ptr : "", REG_EXTENDED);
-    if (rc != 0) {
-        nami_str_t em = nami_regex_err_str(rc, &re);
-        regfree(&re);
+    regex_t* re = NULL;
+    nami_str_t em = nami_str_lit("");
+    if (nami_regex_get_compiled(pattern.ptr, REG_EXTENDED, &re, &em) != 0) {
         return (nami_tuple_opt_string_opt_error_t){
             .v0 = (nami_opt_string_t){ .has_value = false, .value = nami_str_lit("") },
             .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = em } }
@@ -48,7 +121,7 @@ static inline nami_tuple_opt_string_opt_error_t regexFind(nami_str_t pattern, na
     }
     const char* s = text.ptr ? text.ptr : "";
     regmatch_t pm;
-    if (regexec(&re, s, 1, &pm, 0) == 0 && pm.rm_so >= 0) {
+    if (regexec(re, s, 1, &pm, 0) == 0 && pm.rm_so >= 0) {
         size_t len = (size_t)(pm.rm_eo - pm.rm_so);
         char* buf = NULL;
         nami_str_t sub = nami_str_alloc(len + 1, &buf);
@@ -56,13 +129,11 @@ static inline nami_tuple_opt_string_opt_error_t regexFind(nami_str_t pattern, na
             memcpy(buf, s + pm.rm_so, len);
             buf[len] = '\0';
         }
-        regfree(&re);
         return (nami_tuple_opt_string_opt_error_t){
             .v0 = (nami_opt_string_t){ .has_value = true, .value = sub },
             .v1 = (nami_opt_error_t){ .has_value = false }
         };
     }
-    regfree(&re);
     return (nami_tuple_opt_string_opt_error_t){
         .v0 = (nami_opt_string_t){ .has_value = false, .value = nami_str_lit("") },
         .v1 = (nami_opt_error_t){ .has_value = false }
@@ -71,11 +142,9 @@ static inline nami_tuple_opt_string_opt_error_t regexFind(nami_str_t pattern, na
 
 static inline nami_tuple_arr_string_opt_error_t regexFindAll(nami_str_t pattern, nami_str_t text) {
     nami_arr_string_t out = (nami_arr_string_t){ .data = NULL, .length = 0, .cap = 0, .heap = false };
-    regex_t re;
-    int rc = regcomp(&re, pattern.ptr ? pattern.ptr : "", REG_EXTENDED);
-    if (rc != 0) {
-        nami_str_t em = nami_regex_err_str(rc, &re);
-        regfree(&re);
+    regex_t* re = NULL;
+    nami_str_t em = nami_str_lit("");
+    if (nami_regex_get_compiled(pattern.ptr, REG_EXTENDED, &re, &em) != 0) {
         return (nami_tuple_arr_string_opt_error_t){
             .v0 = out,
             .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = em } }
@@ -87,7 +156,7 @@ static inline nami_tuple_arr_string_opt_error_t regexFindAll(nami_str_t pattern,
     int eflags = 0;
     while (cur <= base + total) {
         regmatch_t pm;
-        if (regexec(&re, cur, 1, &pm, eflags) != 0 || pm.rm_so < 0) break;
+        if (regexec(re, cur, 1, &pm, eflags) != 0 || pm.rm_so < 0) break;
         size_t len = (size_t)(pm.rm_eo - pm.rm_so);
         char* buf = NULL;
         nami_str_t sub = nami_str_alloc(len + 1, &buf);
@@ -105,7 +174,6 @@ static inline nami_tuple_arr_string_opt_error_t regexFindAll(nami_str_t pattern,
         }
         eflags = REG_NOTBOL;
     }
-    regfree(&re);
     return (nami_tuple_arr_string_opt_error_t){
         .v0 = out,
         .v1 = (nami_opt_error_t){ .has_value = false }
@@ -127,11 +195,9 @@ static void nami_sb_append(char** buf, size_t* len, size_t* cap, const char* dat
 }
 
 static nami_tuple_string_opt_error_t nami_regex_replace_impl(nami_str_t pattern, nami_str_t text, nami_str_t repl, bool replace_all) {
-    regex_t re;
-    int rc = regcomp(&re, pattern.ptr ? pattern.ptr : "", REG_EXTENDED);
-    if (rc != 0) {
-        nami_str_t em = nami_regex_err_str(rc, &re);
-        regfree(&re);
+    regex_t* re = NULL;
+    nami_str_t em = nami_str_lit("");
+    if (nami_regex_get_compiled(pattern.ptr, REG_EXTENDED, &re, &em) != 0) {
         return (nami_tuple_string_opt_error_t){
             .v0 = nami_str_lit(""),
             .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = em } }
@@ -148,7 +214,7 @@ static nami_tuple_string_opt_error_t nami_regex_replace_impl(nami_str_t pattern,
     bool matched_any = false;
     while (cur <= s + slen) {
         regmatch_t pm;
-        if (regexec(&re, cur, 1, &pm, eflags) != 0 || pm.rm_so < 0) {
+        if (regexec(re, cur, 1, &pm, eflags) != 0 || pm.rm_so < 0) {
             nami_sb_append(&tmp, &tlen, &tcap, cur, strlen(cur));
             break;
         }
@@ -168,7 +234,6 @@ static nami_tuple_string_opt_error_t nami_regex_replace_impl(nami_str_t pattern,
         }
         eflags = REG_NOTBOL;
     }
-    regfree(&re);
     if (!matched_any && !tmp) {
         return (nami_tuple_string_opt_error_t){
             .v0 = nami_str_retain(text),
@@ -198,11 +263,9 @@ static inline nami_tuple_string_opt_error_t regexReplaceAll(nami_str_t pattern, 
 
 static inline nami_tuple_arr_string_opt_error_t regexSplit(nami_str_t pattern, nami_str_t text) {
     nami_arr_string_t out = (nami_arr_string_t){ .data = NULL, .length = 0, .cap = 0, .heap = false };
-    regex_t re;
-    int rc = regcomp(&re, pattern.ptr ? pattern.ptr : "", REG_EXTENDED);
-    if (rc != 0) {
-        nami_str_t em = nami_regex_err_str(rc, &re);
-        regfree(&re);
+    regex_t* re = NULL;
+    nami_str_t em = nami_str_lit("");
+    if (nami_regex_get_compiled(pattern.ptr, REG_EXTENDED, &re, &em) != 0) {
         return (nami_tuple_arr_string_opt_error_t){
             .v0 = out,
             .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = em } }
@@ -214,13 +277,13 @@ static inline nami_tuple_arr_string_opt_error_t regexSplit(nami_str_t pattern, n
     int eflags = 0;
     while (cur <= s + slen) {
         regmatch_t pm;
-        if (regexec(&re, cur, 1, &pm, eflags) != 0 || pm.rm_so < 0) {
+        if (regexec(re, cur, 1, &pm, eflags) != 0 || pm.rm_so < 0) {
             size_t len = strlen(cur);
             char* buf = NULL;
             nami_str_t seg = nami_str_alloc(len + 1, &buf);
             if (buf) memcpy(buf, cur, len + 1);
             nami_arr_string_t_push(&out, seg);
-        nami_str_release(seg);
+            nami_str_release(seg);
             break;
         }
         size_t seg_len = (size_t)pm.rm_so;
@@ -240,7 +303,6 @@ static inline nami_tuple_arr_string_opt_error_t regexSplit(nami_str_t pattern, n
         }
         eflags = REG_NOTBOL;
     }
-    regfree(&re);
     return (nami_tuple_arr_string_opt_error_t){
         .v0 = out,
         .v1 = (nami_opt_error_t){ .has_value = false }

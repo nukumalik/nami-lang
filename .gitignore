@@ -1,3 +1,4 @@
 /target
 /benchmarks/json/rust/target
 __pycache__/
+**/target
