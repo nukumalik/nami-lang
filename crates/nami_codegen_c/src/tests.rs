@@ -1553,3 +1553,57 @@ function main(): void {
     );
     assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
 }
+
+#[test]
+fn std_math_functions() {
+    let src = r#"
+import { println } from "std/io"
+import { abs, absInt, floor, ceil, round, sqrt, pow, min, max, minInt, maxInt, clamp, sin, cos, pi, e } from "std/math"
+function main(): void {
+  println(abs(-3.5))
+  println(absInt(-7))
+  println(absInt(-9223372036854775807 - 1))
+  println(floor(2.9))
+  println(ceil(2.1))
+  println(round(2.5))
+  println(sqrt(9.0))
+  println(pow(2.0, 10.0))
+  println(min(3.0, 1.5))
+  println(max(3.0, 1.5))
+  println(minInt(3, -1))
+  println(maxInt(3, -1))
+  println(clamp(5.0, 10.0, 2.0))
+  println(sin(0.0))
+  println(cos(0.0))
+  println(pi() > 3.14 && pi() < 3.15)
+  println(e() > 2.71 && e() < 2.72)
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+    let tmp = std::env::temp_dir();
+    let stamp = std::process::id();
+    let c_path = tmp.join(format!("nami_std_math_{stamp}.c"));
+    let bin_path = tmp.join(format!("nami_std_math_{stamp}"));
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args(["-O1", "-g", "-std=c11", "-DNAMI_ARC_DEBUG", "-fsanitize=undefined", "-o"])
+        .arg(&bin_path)
+        .arg(&c_path)
+        .arg("-lm")
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stdout,
+        "3.5\n7\n-9223372036854775808\n2\n3\n3\n3\n1024\n1.5\n3\n-1\n3\n10\n0\n1\ntrue\ntrue\n"
+    );
+    assert!(stderr.contains("ARC_LIVE=0"), "stderr: {stderr}");
+}

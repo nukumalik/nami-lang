@@ -312,6 +312,7 @@ pub(crate) fn c_fn_name_with_std(
         match (origin.as_str(), name) {
             ("std/fs", "mkdir") => "nami_std_mkdir".to_string(),
             ("std/fs", "rename") => "nami_std_rename".to_string(),
+            ("std/math", n) => format!("nami_std_{n}"),
             _ => name.to_string(),
         }
     } else {

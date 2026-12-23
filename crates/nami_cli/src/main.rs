@@ -629,6 +629,8 @@ fn build_native(c_code: &str, out_path: &Path, link_libs: &[String], extra_flags
     for lib in link_libs {
         cmd.arg(format!("-l{lib}"));
     }
+    #[cfg(unix)]
+    cmd.arg("-lm");
     let status = cmd.status();
 
     let _ = fs::remove_file(&tmp_c);

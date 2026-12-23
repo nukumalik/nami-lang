@@ -731,4 +731,36 @@ static inline nami_str_t fromCodePoint(int64_t cp) {
         self.out.push_str(code);
         self.out.push('\n');
     }
+
+    pub(super) fn emit_math_runtime(&mut self) {
+        let code = r#"
+static inline double nami_std_abs(double x) { return fabs(x); }
+static inline int64_t nami_std_absInt(int64_t x) { return x < 0 ? (int64_t)((uint64_t)0 - (uint64_t)x) : x; }
+static inline double nami_std_floor(double x) { return floor(x); }
+static inline double nami_std_ceil(double x) { return ceil(x); }
+static inline double nami_std_round(double x) { return round(x); }
+static inline double nami_std_sqrt(double x) { return sqrt(x); }
+static inline double nami_std_pow(double x, double y) { return pow(x, y); }
+static inline double nami_std_min(double a, double b) { return fmin(a, b); }
+static inline double nami_std_max(double a, double b) { return fmax(a, b); }
+static inline int64_t nami_std_minInt(int64_t a, int64_t b) { return a < b ? a : b; }
+static inline int64_t nami_std_maxInt(int64_t a, int64_t b) { return a > b ? a : b; }
+static inline double nami_std_clamp(double x, double lo, double hi) {
+    if (isnan(x) || isnan(lo) || isnan(hi)) return x + lo + hi;
+    if (lo > hi) return lo;
+    if (x < lo) return lo;
+    if (x > hi) return hi;
+    return x;
+}
+static inline double nami_std_sin(double x) { return sin(x); }
+static inline double nami_std_cos(double x) { return cos(x); }
+static inline double nami_std_tan(double x) { return tan(x); }
+static inline double nami_std_log(double x) { return log(x); }
+static inline double nami_std_exp(double x) { return exp(x); }
+static inline double nami_std_pi(void) { return 3.14159265358979323846; }
+static inline double nami_std_e(void) { return 2.71828182845904523536; }
+"#;
+        self.out.push_str(code);
+        self.out.push('\n');
+    }
 }

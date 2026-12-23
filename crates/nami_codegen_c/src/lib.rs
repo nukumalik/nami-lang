@@ -712,6 +712,7 @@ impl CGenerator {
         let uses_fs_extra = used.fs_extra;
         let uses_path = used.path;
         let uses_strings_utf8 = used.strings_utf8;
+        let uses_math = used.math;
         let uses_file_exists = used.file_exists;
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
@@ -1433,6 +1434,9 @@ impl CGenerator {
         }
         if uses_strings_utf8 {
             self.emit_strings_utf8_runtime();
+        }
+        if uses_math {
+            self.emit_math_runtime();
         }
         if uses_file_exists {
             writeln!(
