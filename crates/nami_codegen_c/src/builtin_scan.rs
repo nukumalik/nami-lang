@@ -21,7 +21,12 @@ pub struct UsedBuiltins {
     pub remove_file: bool,
     pub cwd: bool,
     pub http: bool,
+    pub http_client_ex: bool,
     pub http_server: bool,
+    pub crypto: bool,
+    pub regex: bool,
+    pub cli: bool,
+    pub cli_parse_flags: bool,
     pub uses_async: bool,
     pub fmt_spec: bool,
     /// Maps imported stdlib symbol name -> owning `std/*` module path (excluding locally defined functions).
@@ -35,7 +40,9 @@ impl UsedBuiltins {
             || self.fs_extra
             || self.time
             || self.http
+            || self.http_client_ex
             || self.http_server
+            || self.regex
             || self.uses_async
     }
 
@@ -72,6 +79,8 @@ pub fn collect_used_builtins(program: &Program) -> UsedBuiltins {
     if used.is_std_fn("JsonValue", "std/json")
         || used.is_std_fn("parseJSON", "std/json")
         || used.is_std_fn("toJSON", "std/json")
+        || used.is_std_fn("decodeJSON", "std/json")
+        || used.is_std_fn("encodeJSON", "std/json")
     {
         used.json = true;
     }
@@ -159,6 +168,10 @@ fn scan_stmt(stmt: &Stmt, used: &mut UsedBuiltins) {
 
 fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
     match &expr.kind {
+        ExprKind::JsonDecode { arg, .. } => {
+            used.json = true;
+            scan_expr(arg, used);
+        }
         ExprKind::Call { callee, args } => {
             match &callee.kind {
                 ExprKind::Ident(name) => {
@@ -201,14 +214,41 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
                             ) => {
                                 used.time = true;
                             }
-                            ("std/json", "parseJSON" | "toJSON") => used.json = true,
+                            ("std/json", "parseJSON" | "toJSON" | "decodeJSON" | "encodeJSON") => {
+                                used.json = true;
+                            }
                             ("std/http", "httpGet" | "httpPost") => used.http = true,
+                            ("std/http", "httpRequest") => {
+                                used.http = true;
+                                used.http_client_ex = true;
+                            }
                             (
                                 "std/http",
                                 "serve" | "serveOn" | "textResponse" | "jsonResponse"
                                 | "statusResponse",
                             ) => {
                                 used.http_server = true;
+                            }
+                            (
+                                "std/crypto",
+                                "sha256" | "hmacSha256" | "hexEncode" | "hexDecode"
+                                | "base64Encode" | "base64Decode",
+                            ) => {
+                                used.crypto = true;
+                            }
+                            (
+                                "std/regex",
+                                "regexMatch" | "regexFind" | "regexFindAll" | "regexReplace"
+                                | "regexReplaceAll" | "regexSplit",
+                            ) => {
+                                used.regex = true;
+                            }
+                            ("std/cli", "parseFlags") => {
+                                used.cli = true;
+                                used.cli_parse_flags = true;
+                            }
+                            ("std/cli", "getFlag" | "hasFlag" | "positionalArgs") => {
+                                used.cli = true;
                             }
                             _ => {}
                         }

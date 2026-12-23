@@ -22,7 +22,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage: nami <lex|parse|check|emit-c|build|run|test|fmt|init|lsp> [file.nm|dir] [-o <output>|--check]"
+            "Usage: nami <lex|parse|check|emit-c|build|run|test|fmt|init|lsp> [file.nm|dir] [-o <output>|--release|--strip|--check]"
         );
         process::exit(1);
     }
@@ -80,6 +80,8 @@ fn main() {
         "build" => {
             let mut out_path: Option<PathBuf> = None;
             let mut extra_cc_flags: Vec<String> = Vec::new();
+            let mut release = false;
+            let mut strip = false;
             let mut i = 0;
             while i < rest_args.len() {
                 match rest_args[i].as_str() {
@@ -95,6 +97,14 @@ fn main() {
                         extra_cc_flags.push(format!("-L{}", rest_args[i + 1]));
                         i += 2;
                     }
+                    "--release" => {
+                        release = true;
+                        i += 1;
+                    }
+                    "--strip" => {
+                        strip = true;
+                        i += 1;
+                    }
                     _ => i += 1,
                 }
             }
@@ -107,7 +117,15 @@ fn main() {
             });
             let (c_code, libs, json_c) = compile_to_c_for_build(path);
             let extra_objs = ensure_json_cache_obj(json_c.as_deref());
-            build_native(&c_code, &out_path, &libs, &extra_cc_flags, &extra_objs);
+            build_native(
+                &c_code,
+                &out_path,
+                &libs,
+                &extra_cc_flags,
+                &extra_objs,
+                release,
+                strip,
+            );
             println!("Built native binary: {}", out_path.display());
         }
         "run" => {
@@ -125,6 +143,8 @@ fn main() {
                     (&[], rest_args)
                 };
             let mut extra_cc_flags: Vec<String> = Vec::new();
+            let mut release = false;
+            let mut strip = false;
             let mut i = 0;
             while i < flag_args.len() {
                 match flag_args[i].as_str() {
@@ -136,10 +156,26 @@ fn main() {
                         extra_cc_flags.push(format!("-L{}", flag_args[i + 1]));
                         i += 2;
                     }
+                    "--release" => {
+                        release = true;
+                        i += 1;
+                    }
+                    "--strip" => {
+                        strip = true;
+                        i += 1;
+                    }
                     _ => i += 1,
                 }
             }
-            build_native(&c_code, &tmp_bin, &libs, &extra_cc_flags, &extra_objs);
+            build_native(
+                &c_code,
+                &tmp_bin,
+                &libs,
+                &extra_cc_flags,
+                &extra_objs,
+                release,
+                strip,
+            );
             let status = match Command::new(&tmp_bin).args(pass_args).status() {
                 Ok(s) => s,
                 Err(err) => {
@@ -198,7 +234,7 @@ fn main() {
                     libs.push("pthread".to_string());
                 }
                 let tmp_bin = reserve_temp_path(&format!("nami_test_{stem}"), "");
-                build_native(&c_code, &tmp_bin, &libs, &[], &[]);
+                build_native(&c_code, &tmp_bin, &libs, &[], &[], false, false);
                 let status = Command::new(&tmp_bin).status();
                 let _ = fs::remove_file(&tmp_bin);
                 match status {
@@ -680,6 +716,8 @@ fn build_native(
     link_libs: &[String],
     extra_flags: &[String],
     extra_objs: &[PathBuf],
+    release: bool,
+    strip: bool,
 ) {
     let tmp_c = reserve_temp_path("nami_build", ".c");
     match OpenOptions::new().write(true).truncate(true).open(&tmp_c) {
@@ -698,9 +736,12 @@ fn build_native(
     }
 
     let mut cmd = Command::new("cc");
-    cmd.args(["-O2", "-std=c11", "-o"])
-        .arg(out_path)
-        .arg(&tmp_c);
+    if release {
+        cmd.args(["-O2", "-DNDEBUG", "-std=c11", "-o"]);
+    } else {
+        cmd.args(["-O0", "-g", "-std=c11", "-o"]);
+    }
+    cmd.arg(out_path).arg(&tmp_c);
     for obj in extra_objs {
         cmd.arg(obj);
     }
@@ -717,7 +758,21 @@ fn build_native(
     let _ = fs::remove_file(&tmp_c);
 
     match status {
-        Ok(s) if s.success() => {}
+        Ok(s) if s.success() => {
+            if strip {
+                match Command::new("strip").arg(out_path).status() {
+                    Ok(st) if st.success() => {}
+                    Ok(st) => {
+                        eprintln!("`strip` exited with status {}", st);
+                        process::exit(1);
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to invoke `strip`: {}", err);
+                        process::exit(1);
+                    }
+                }
+            }
+        }
         Ok(s) => {
             eprintln!("C compiler exited with status {}", s);
             process::exit(1);

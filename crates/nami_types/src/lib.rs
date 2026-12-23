@@ -439,6 +439,9 @@ impl TypeChecker {
                 ) {
                     self.register_std_type(&stdlib::http_request_type_def());
                     self.register_std_type(&stdlib::http_response_type_def());
+                } else if name == "httpRequest" {
+                    self.register_std_type(&stdlib::http_client_request_type_def());
+                    self.register_std_type(&stdlib::http_client_response_type_def());
                 }
             } else if let Some(td) = module.types.iter().find(|t| t.name == name.as_str()) {
                 if let Some(prev_mod) = self.imported_std_origins.get(name) {

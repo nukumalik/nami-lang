@@ -1598,6 +1598,7 @@ fn stmt_refs_ident(stmt: &Stmt, name: &str) -> bool {
 fn expr_refs_ident(expr: &Expr, name: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(n) => n == name,
+        ExprKind::JsonDecode { arg, .. } => expr_refs_ident(arg, name),
         ExprKind::Call { callee, args } => {
             expr_refs_ident(callee, name) || args.iter().any(|a| expr_refs_ident(a, name))
         }

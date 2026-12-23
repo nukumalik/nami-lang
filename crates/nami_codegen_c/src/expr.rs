@@ -1128,7 +1128,24 @@ impl CGenerator {
                     self.emit_expr(right)?
                 ))
             }
+            ExprKind::JsonDecode { target_type, arg } => {
+                let target_ty = resolve_type(target_type);
+                let fn_name = self.emit_json_decode_helper(&target_ty)?;
+                let arg_c = self.emit_expr(arg)?;
+                Ok(format!("{fn_name}({arg_c})"))
+            }
             ExprKind::Call { callee, args } => {
+                // Direct JSON encoding: `encodeJSON(value)`
+                if let ExprKind::Ident(name) = &callee.kind
+                    && name == "encodeJSON"
+                    && self.imported_std.get("encodeJSON").map(String::as_str) == Some("std/json")
+                    && args.len() == 1
+                {
+                    let arg_ty = self.infer_expr(&args[0]);
+                    let fn_name = self.emit_json_encode_helper(&arg_ty)?;
+                    let arg_c = self.emit_expr(&args[0])?;
+                    return Ok(format!("{fn_name}({arg_c})"));
+                }
                 // Method call: `obj.method(args...)` -> `Type_method(obj, args...)` or `Type_method(&obj, args...)`
                 if let ExprKind::Member { object, property } = &callee.kind {
                     let obj_ty = self.infer_expr(object);
@@ -1597,6 +1614,10 @@ impl CGenerator {
                 BinaryOp::Coalesce => self.infer_expr(left).unwrap_nullable(),
                 _ => self.infer_expr(left),
             },
+            ExprKind::JsonDecode { target_type, .. } => Type::Tuple(vec![
+                resolve_type(target_type),
+                Type::Nullable(Box::new(Type::Error)),
+            ]),
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Member { object, property } = &callee.kind {
                     let obj_ty = self.infer_expr(object);
@@ -2229,6 +2250,9 @@ impl CGenerator {
             ExprKind::Binary { left, right, .. } => {
                 self.collect_free_vars_expr(left, locals, seen, out);
                 self.collect_free_vars_expr(right, locals, seen, out);
+            }
+            ExprKind::JsonDecode { arg, .. } => {
+                self.collect_free_vars_expr(arg, locals, seen, out);
             }
             ExprKind::Call { callee, args } => {
                 self.collect_free_vars_expr(callee, locals, seen, out);

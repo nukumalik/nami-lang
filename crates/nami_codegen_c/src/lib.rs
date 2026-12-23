@@ -4,11 +4,15 @@ use std::fmt::{self, Write};
 mod arc;
 mod async_runtime;
 mod builtin_scan;
+mod cli_runtime;
+mod crypto_runtime;
 mod expr;
 mod fs_path_runtime;
 mod helpers;
 mod http_runtime;
 mod json_runtime;
+mod json_serde;
+mod regex_runtime;
 mod runtime;
 mod stmt;
 #[cfg(test)]
@@ -113,6 +117,10 @@ struct CGenerator {
     interfaces: HashMap<String, InterfaceInfo>,
     iface_vtables_emitted: BTreeSet<(String, String)>,
     vtable_buf: String,
+    json_serde_buf: String,
+    json_decode_emitted: BTreeSet<String>,
+    json_encode_emitted: BTreeSet<String>,
+    json_serde_prelude_emitted: bool,
     extra_array_defs: Vec<(String, Type)>,
     fn_types_seen: BTreeSet<String>,
     fn_types: Vec<(String, Vec<Type>, Type)>,
@@ -151,6 +159,10 @@ impl CGenerator {
             interfaces: HashMap::new(),
             iface_vtables_emitted: BTreeSet::new(),
             vtable_buf: String::new(),
+            json_serde_buf: String::new(),
+            json_decode_emitted: BTreeSet::new(),
+            json_encode_emitted: BTreeSet::new(),
+            json_serde_prelude_emitted: false,
             extra_array_defs: Vec::new(),
             fn_types_seen: BTreeSet::new(),
             fn_types: Vec::new(),
@@ -756,7 +768,52 @@ impl CGenerator {
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
         let uses_http = used.http;
+        let uses_http_client_ex = used.http_client_ex;
         let uses_http_server = used.http_server;
+        let uses_crypto = used.crypto;
+        let uses_regex = used.regex;
+        let uses_cli = used.cli;
+        let uses_cli_parse_flags = used.cli_parse_flags;
+        if uses_http_client_ex {
+            for sname in ["HttpClientRequest", "HttpClientResponse"] {
+                if !struct_order.iter().any(|s| s == sname)
+                    && let Some(m) = nami_types::stdlib::resolve_std_module("std/http")
+                    && let Some(td) = m.types.iter().find(|t| t.name == sname)
+                {
+                    let fields: Vec<(String, Type)> = td
+                        .fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect();
+                    for (_, fty) in &fields {
+                        register_composite_type(
+                            fty,
+                            &mut array_types,
+                            &mut array_defs,
+                            &mut map_types,
+                            &mut map_defs,
+                            &mut opt_struct_types,
+                        )?;
+                    }
+                    struct_order.push(sname.to_string());
+                    self.structs.insert(sname.to_string(), fields);
+                }
+            }
+            let t_ty = Type::Tuple(vec![
+                Type::Named("HttpClientResponse".to_string()),
+                Type::Nullable(Box::new(Type::Error)),
+            ]);
+            let t_name = c_type_name(&t_ty)?;
+            if tuple_types.insert(t_name.clone()) {
+                tuple_defs.push((
+                    t_name,
+                    vec![
+                        Type::Named("HttpClientResponse".to_string()),
+                        Type::Nullable(Box::new(Type::Error)),
+                    ],
+                ));
+            }
+        }
         if uses_http_server {
             for sname in ["HttpRequest", "HttpResponse"] {
                 if !struct_order.iter().any(|s| s == sname)
@@ -788,7 +845,7 @@ impl CGenerator {
             );
             self.register_fn_types_in_type(&h_ty)?;
         }
-        if uses_read_file || uses_cwd || uses_http {
+        if uses_read_file || uses_cwd || uses_http || uses_crypto || uses_regex {
             let t_ty = Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]);
             let t_name = c_type_name(&t_ty)?;
             if tuple_types.insert(t_name.clone()) {
@@ -798,7 +855,7 @@ impl CGenerator {
                 ));
             }
         }
-        if uses_write_file || uses_remove_file || uses_fs_extra || uses_http_server {
+        if uses_write_file || uses_remove_file || uses_fs_extra || uses_http_server || uses_regex {
             let t_ty = Type::Tuple(vec![Type::Bool, Type::Nullable(Box::new(Type::Error))]);
             let t_name = c_type_name(&t_ty)?;
             if tuple_types.insert(t_name.clone()) {
@@ -806,6 +863,47 @@ impl CGenerator {
                     t_name,
                     vec![Type::Bool, Type::Nullable(Box::new(Type::Error))],
                 ));
+            }
+        }
+        if uses_regex {
+            let opt_str_ty = Type::Nullable(Box::new(Type::String));
+            let arr_str_ty = Type::Array(Box::new(Type::String));
+            register_composite_type(
+                &arr_str_ty,
+                &mut array_types,
+                &mut array_defs,
+                &mut map_types,
+                &mut map_defs,
+                &mut opt_struct_types,
+            )?;
+            for inner in [opt_str_ty, arr_str_ty] {
+                let t_ty = Type::Tuple(vec![inner.clone(), Type::Nullable(Box::new(Type::Error))]);
+                let t_name = c_type_name(&t_ty)?;
+                if tuple_types.insert(t_name.clone()) {
+                    tuple_defs.push((t_name, vec![inner, Type::Nullable(Box::new(Type::Error))]));
+                }
+            }
+        }
+        if uses_cli {
+            let arr_str_ty = Type::Array(Box::new(Type::String));
+            register_composite_type(
+                &arr_str_ty,
+                &mut array_types,
+                &mut array_defs,
+                &mut map_types,
+                &mut map_defs,
+                &mut opt_struct_types,
+            )?;
+            if uses_cli_parse_flags {
+                let map_ss_ty = Type::Map(Box::new(Type::String), Box::new(Type::String));
+                register_composite_type(
+                    &map_ss_ty,
+                    &mut array_types,
+                    &mut array_defs,
+                    &mut map_types,
+                    &mut map_defs,
+                    &mut opt_struct_types,
+                )?;
             }
         }
         if uses_args || uses_split || uses_fs_extra || uses_strings_utf8 {
@@ -845,6 +943,23 @@ impl CGenerator {
                         Type::Nullable(Box::new(Type::Error)),
                     ],
                 ));
+            }
+            let mut decode_tys = Vec::new();
+            json_serde::collect_json_decode_types(program, &mut decode_tys);
+            for dty in decode_tys {
+                register_composite_type(
+                    &dty,
+                    &mut array_types,
+                    &mut array_defs,
+                    &mut map_types,
+                    &mut map_defs,
+                    &mut opt_struct_types,
+                )?;
+                let dtup = Type::Tuple(vec![dty.clone(), Type::Nullable(Box::new(Type::Error))]);
+                let dtup_name = c_type_name(&dtup)?;
+                if tuple_types.insert(dtup_name.clone()) {
+                    tuple_defs.push((dtup_name, vec![dty, Type::Nullable(Box::new(Type::Error))]));
+                }
             }
             writeln!(self.out, "typedef struct nami_json_box_s nami_json_box_t;").unwrap();
             writeln!(self.out, "typedef nami_json_box_t* JsonValue;").unwrap();
@@ -962,20 +1077,6 @@ impl CGenerator {
                 &mut opt_struct_types,
             )?;
         }
-        // Emit tuple definitions (after array/map struct bodies so `[T[], Error?]` compiles in C11)
-        for (name, elems) in &tuple_defs {
-            let fields: Result<Vec<String>, CodegenError> = elems
-                .iter()
-                .enumerate()
-                .map(|(i, ty)| Ok(format!("{} v{i};", c_type_name(ty)?)))
-                .collect();
-            writeln!(
-                self.out,
-                "typedef struct {{ {} }} {name};",
-                fields?.join(" ")
-            )
-            .unwrap();
-        }
         // Phase 1c: emit struct and union bodies (may embed arrays and maps by value)
         for s_name in &struct_order {
             let fields = self.structs.get(s_name).unwrap();
@@ -1037,6 +1138,20 @@ impl CGenerator {
                 )
                 .unwrap();
             }
+        }
+        // Emit tuple definitions (after struct, union, array, and map bodies so `[T, Error?]` compiles in C11)
+        for (name, elems) in &tuple_defs {
+            let fields: Result<Vec<String>, CodegenError> = elems
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| Ok(format!("{} v{i};", c_type_name(ty)?)))
+                .collect();
+            writeln!(
+                self.out,
+                "typedef struct {{ {} }} {name};",
+                fields?.join(" ")
+            )
+            .unwrap();
         }
         // Phase 1d: emit opt wrappers for arrays and maps
         for (arr_name, elem_ty) in &array_defs {
@@ -1567,6 +1682,15 @@ impl CGenerator {
         if uses_time {
             self.emit_time_runtime();
         }
+        if uses_crypto {
+            self.emit_crypto_runtime();
+        }
+        if uses_regex {
+            self.emit_regex_runtime();
+        }
+        if uses_cli {
+            self.emit_cli_runtime(uses_cli_parse_flags);
+        }
         if uses_file_exists {
             writeln!(
                 self.out,
@@ -1799,6 +1923,9 @@ impl CGenerator {
             }
             writeln!(self.out).unwrap();
         }
+        if uses_http_client_ex {
+            self.emit_http_client_ex_runtime();
+        }
         if uses_http_server {
             self.emit_http_server_runtime();
         }
@@ -1809,6 +1936,10 @@ impl CGenerator {
         }
         if !self.closure_buf.is_empty() {
             self.out.push_str(&self.closure_buf);
+            writeln!(self.out).unwrap();
+        }
+        if !self.json_serde_buf.is_empty() {
+            self.out.push_str(&self.json_serde_buf);
             writeln!(self.out).unwrap();
         }
         self.out.push_str(&fn_defs_buf);

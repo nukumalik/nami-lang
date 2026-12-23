@@ -1872,3 +1872,175 @@ function main(): void {
     assert_eq!(stdout, "2\n4\n3\n12");
     assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
 }
+
+#[test]
+fn std_crypto_zero_leaks() {
+    let src = r#"
+import { println } from "std/io"
+import { sha256, hmacSha256, hexEncode, hexDecode, base64Encode, base64Decode } from "std/crypto"
+
+function main(): void {
+  println(sha256("hello"))
+  println(hmacSha256("key", "The quick brown fox jumps over the lazy dog"))
+  const h = hexEncode("nami")
+  println(h)
+  const [hd, herr] = hexDecode(h)
+  if (herr == null) {
+    println(hd)
+  }
+  const [badH, badHErr] = hexDecode("abc")
+  println(badHErr != null)
+  const b = base64Encode("nami-lang")
+  println(b)
+  const [bd, berr] = base64Decode(b)
+  if (berr == null) {
+    println(bd)
+  }
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_crypto", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\nf7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\n6e616d69\nnami\ntrue\nbmFtaS1sYW5n\nnami-lang"
+    );
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
+
+#[test]
+fn std_regex_zero_leaks() {
+    let src = r##"
+import { println } from "std/io"
+import { regexMatch, regexFind, regexFindAll, regexReplace, regexReplaceAll, regexSplit } from "std/regex"
+
+function main(): void {
+  const [m, merr] = regexMatch("^[a-z]+-[0-9]+$", "nami-42")
+  if (merr == null) {
+    println(m)
+  }
+  const [f, ferr] = regexFind("[0-9]+", "abc 123 def 456")
+  if (ferr != null) {
+    println("ERR")
+  } else {
+    if (f != null) {
+      println(f)
+    }
+  }
+  const [all, aerr] = regexFindAll("[0-9]+", "a1 b22 c333")
+  if (aerr == null) {
+    println(all.length)
+    println(all[1])
+  }
+  const [r1, r1err] = regexReplace("[0-9]+", "id=10 next=20", "#")
+  if (r1err == null) {
+    println(r1)
+  }
+  const [r2, r2err] = regexReplaceAll("[0-9]+", "id=10 next=20", "#")
+  if (r2err == null) {
+    println(r2)
+  }
+  const [parts, serr] = regexSplit(",[ ]*", "a, b,c,  d")
+  if (serr == null) {
+    println(parts.length)
+    println(parts[3])
+  }
+  const [bad, badErr] = regexMatch("[unclosed", "abc")
+  println(badErr != null)
+}
+"##;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_regex", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "true\n123\n3\n22\nid=# next=20\nid=# next=#\n4\nd\ntrue");
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
+
+#[test]
+fn std_cli_zero_leaks() {
+    let src = r#"
+import { println } from "std/io"
+import { parseFlags, getFlag, hasFlag, positionalArgs } from "std/cli"
+
+function main(): void {
+  const flags = parseFlags()
+  println(flags.length)
+  println(hasFlag("missing"))
+  const v = getFlag("missing")
+  println(v == null)
+  const pos = positionalArgs()
+  println(pos.length)
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_cli", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "0\nfalse\ntrue\n0");
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
+
+#[test]
+fn std_http_request_error_zero_leaks() {
+    let src = r#"
+import { println } from "std/io"
+import { httpRequest, HttpClientRequest } from "std/http"
+
+function main(): void {
+  let hdrs: Map<string, string> = {}
+  hdrs.set("X-Test", "1")
+  const req: HttpClientRequest = {
+    method: "GET",
+    url: "ftp://invalid.example.com",
+    headers: hdrs,
+    body: "",
+    timeoutMs: 500
+  }
+  const [resp, err] = httpRequest(req)
+  if (err != null) {
+    println(true)
+  } else {
+    println(resp.status)
+  }
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_http_req", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "true");
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
+
+#[test]
+fn std_json_direct_decode_encode_zero_leaks() {
+    let src = r#"
+import { println } from "std/io"
+import { decodeJSON, encodeJSON } from "std/json"
+
+type User = {
+  id: int
+  name: string
+  active: bool
+  note?: string
+}
+
+function main(): void {
+  const raw = "{\"id\":7,\"name\":\"Nami\",\"active\":true,\"extra\":99}"
+  const [u, err] = decodeJSON<User>(raw)
+  if (err != null) {
+    println("ERR")
+    return
+  }
+  println(u.id)
+  println(u.name)
+  println(u.active)
+  println(u.note == null)
+  const enc = encodeJSON(u)
+  println(enc)
+  const [bad, badErr] = decodeJSON<User>("{\"id\":7}")
+  println(badErr != null)
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_json_serde", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "7\nNami\ntrue\ntrue\n{\"id\":7,\"name\":\"Nami\",\"active\":true,\"note\":null}\ntrue"
+    );
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}

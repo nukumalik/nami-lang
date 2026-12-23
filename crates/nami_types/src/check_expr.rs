@@ -797,7 +797,44 @@ impl TypeChecker {
                     },
                 }
             }
+            ExprKind::JsonDecode { target_type, arg } => {
+                if self.imported_std_origins.get("decodeJSON").map(String::as_str)
+                    != Some("std/json")
+                {
+                    self.error(
+                        "`decodeJSON<T>` must be imported from `\"std/json\"`".to_string(),
+                        expr.span,
+                    );
+                }
+                let arg_ty = self.check_expr(arg);
+                if arg_ty != Type::Unknown && arg_ty != Type::String {
+                    self.error(
+                        format!(
+                            "`decodeJSON<T>` expects `string`, found `{arg_ty}`"
+                        ),
+                        arg.span,
+                    );
+                }
+                let target_ty = resolve_type(target_type);
+                Type::Tuple(vec![target_ty, Type::Nullable(Box::new(Type::Error))])
+            }
             ExprKind::Call { callee, args } => {
+                // Direct JSON encoding: `encodeJSON(value)` accepts primitives, structs, arrays, maps, optionals
+                if let ExprKind::Ident(name) = &callee.kind
+                    && name == "encodeJSON"
+                    && self.imported_std_origins.get("encodeJSON").map(String::as_str)
+                        == Some("std/json")
+                {
+                    if args.len() != 1 {
+                        self.error(
+                            format!("`encodeJSON` expects 1 argument, found {}", args.len()),
+                            expr.span,
+                        );
+                    } else {
+                        let _ = self.check_expr(&args[0]);
+                    }
+                    return Type::String;
+                }
                 // Method call: `obj.method(args...)`
                 if let ExprKind::Member { object, property } = &callee.kind {
                     let obj_ty = self.check_expr(object);

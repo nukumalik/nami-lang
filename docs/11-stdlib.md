@@ -119,3 +119,45 @@ function main(): void {
   }
 }
 ```
+
+## Direct JSON Serde (`std/json`)
+
+In addition to dynamic `parseJSON` / `toJSON`, `std/json` provides typed struct/value decoding and encoding:
+
+- `decodeJSON<T>(raw: string): [T, Error?]` — decodes JSON directly into primitives, `T?`, `T[]`, `Map<string, V>`, or value structs (missing optional fields become `null`; extra JSON fields are ignored).
+- `encodeJSON(value: T): string` — encodes primitives, `T?`, `T[]`, `Map<string, V>`, or value structs directly into a compact JSON string with proper escaping.
+
+## Enhanced HTTP Client (`std/http`)
+
+- `httpRequest(req: HttpClientRequest): [HttpClientResponse, Error?]` — sends requests with custom HTTP method, `headers: Map<string, string>`, `body: string`, and `timeoutMs: int`. Returns parsed `status`, `headers`, and `body`.
+
+## `std/crypto`
+
+Pure ISO C11 (zero OpenSSL dependency):
+
+- `sha256(s: string): string`
+- `hmacSha256(key: string, msg: string): string`
+- `hexEncode(s: string): string`
+- `hexDecode(s: string): [string, Error?]`
+- `base64Encode(s: string): string`
+- `base64Decode(s: string): [string, Error?]`
+
+## `std/regex`
+
+POSIX Extended Regular Expressions (`<regex.h>`):
+
+- `regexMatch(pattern: string, text: string): [bool, Error?]`
+- `regexFind(pattern: string, text: string): [string?, Error?]`
+- `regexFindAll(pattern: string, text: string): [string[], Error?]`
+- `regexReplace(pattern: string, text: string, replacement: string): [string, Error?]`
+- `regexReplaceAll(pattern: string, text: string, replacement: string): [string, Error?]`
+- `regexSplit(pattern: string, text: string): [string[], Error?]`
+
+## `std/cli`
+
+Stateless command-line flag helpers over process `argv`:
+
+- `parseFlags(): Map<string, string>`
+- `getFlag(name: string): string?`
+- `hasFlag(name: string): bool`
+- `positionalArgs(): string[]`

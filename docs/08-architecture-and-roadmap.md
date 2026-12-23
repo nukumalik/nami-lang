@@ -49,7 +49,7 @@ cc -O2 -std=c11 → native binary
 
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
 - No Git-based package manager yet.
-- `nami build` always compiles with `-O2 -std=c11` (no dedicated `--release` flag yet).
+- `nami build` defaults to debug (`-O0 -g`); pass `--release` (`-O2 -DNDEBUG`) and optionally `--strip` for production binaries.
 
 ## Roadmap
 
@@ -61,9 +61,11 @@ cc -O2 -std=c11 → native binary
   - Zero-`vsnprintf` template string interpolation & 7-suite benchmark harness
 - **`v0.3` (in progress):**
   - [x] Fixed-width numeric types (`i32`, `u8`, `f32`) with explicit conversions (`toInt`, `toI32`, `toU8`, `toF32`)
-  - [x] HTTP client builtins (`httpGet`, `httpPost`)
+  - [x] HTTP client builtins (`httpGet`, `httpPost`, `httpRequest`)
   - [x] First-class closures (`(int) => int`, capturing outer values)
-  - [ ] Sync documentation (`README.md`, `docs/11-stdlib.md`, etc.) with `v0.3` features
+  - [x] Direct JSON struct serde (`decodeJSON<T>`, `encodeJSON`)
+  - [x] `std/crypto` (pure ISO C11: SHA-256, HMAC-SHA256, Base64, Hex), `std/regex` (POSIX ERE), and `std/cli` flag helpers
+  - [x] Sync documentation (`docs/11-stdlib.md`, `docs/08-architecture-and-roadmap.md`) with `v0.3` features
 - **`v1.0`:** See the full checklist below.
 - **`v1.1+` / `v2.0`:** See *Out of Scope for v1.0* below.
 
@@ -107,18 +109,21 @@ cc -O2 -std=c11 → native binary
 - [x] **Strings (`std/strings` & methods):** core string methods + UTF-8 helpers (`charCount`, `chars`, `codePointAt`, `slice`, `indexOf`, `fromCodePoint`)
 - [x] **Math (`std/math`):** `abs`, `absInt` (UB-free), `floor`, `ceil`, `round`, `sqrt`, `pow`, `min`, `max`, `minInt`, `maxInt`, `clamp`, `sin`, `cos`, `tan`, `log`, `exp`, `pi`, `e`
 - [x] **Time (`std/time`):** `nowMs`, `nowSec`, `monotonicMs`, `sleepMs`, `sleepAsync`, `formatISO`, `formatTime`
-- [x] **JSON (`std/json`):** `parseJSON` / `toJSON` with `JsonValue` (`O(1)` hash index) *(direct struct decode/encode deferred)*
-- [x] **HTTP (`std/http`):** client (`httpGet`, `httpPost`) + hardened synchronous POSIX **HTTP server** (`serve`, `serveOn`, `HttpRequest`, `HttpResponse`, response helpers)
+- [x] **JSON (`std/json`):** `parseJSON` / `toJSON` with `JsonValue` (`O(1)` hash index) + direct struct/value serde (`decodeJSON<T>`, `encodeJSON`)
+- [x] **HTTP (`std/http`):** client (`httpGet`, `httpPost`, `httpRequest` with custom methods/headers/timeouts/status) + hardened synchronous POSIX **HTTP server** (`serve`, `serveOn`, `HttpRequest`, `HttpResponse`, response helpers)
+- [x] **Crypto (`std/crypto`):** pure ISO C11 `sha256`, `hmacSha256`, `hexEncode`/`hexDecode`, `base64Encode`/`base64Decode`
+- [x] **Regex (`std/regex`):** POSIX ERE `regexMatch`, `regexFind`, `regexFindAll`, `regexReplace`, `regexReplaceAll`, `regexSplit`
+- [x] **CLI (`std/cli`):** stateless `parseFlags`, `getFlag`, `hasFlag`, `positionalArgs`
 - [x] Organized cleanly into virtual `std/*` modules
 
 ### 4. Toolchain, Testing & Developer Experience
 
-- [ ] CLI `nami`: `init`, `run`, `build`, `test`, `fmt [--check]`, `check`, `emit-c`, `lsp` done; add explicit `--release` (and debug) build profiles
+- [x] CLI `nami`: `init`, `run`, `build`, `test`, `fmt [--check]`, `check`, `emit-c`, `lsp` with default debug (`-O0 -g`), `--release` (`-O2 -DNDEBUG`), and `--strip` build profiles
 - [ ] Integrated Git-based package manager (`nami add`, `nami install`, `nami.toml`, `nami.lock`)
 - [x] `rustc`-style compiler diagnostics (source line/column, ANSI color, multi-file tracking, `help:` & typo hints)
 - [x] Internal compiler test suite (`cargo test --workspace`) + ASan/UBSan/ARC CI checks
 - [x] Minimal LSP & VS Code extension (`.nm` syntax highlighting, inline diagnostics, hover, formatting, completion, go-to-definition)
-- [ ] Complete docs, beginner tutorials, and end-to-end sample apps *(update for `v0.3`, plus REST API & `extern "C"` examples such as `sqlite3`)*
+- [x] Complete docs & end-to-end sample apps (`docs/11-stdlib.md`, `examples/sqlite3/`, `examples/extern_c_custom/`)
 - [ ] Stability policy: commit to no breaking changes for core features across `v1.x`
 
 ### 5. Out of Scope for v1.0 (Deferred to v1.1+ / v2.0)
@@ -138,4 +143,4 @@ A developer can complete this end-to-end flow from scratch without workarounds:
 2. Add a Git dependency or C library (e.g., `sqlite3`) via `nami.toml` and `extern "C"`. `[ ]`
 3. Build a simple REST API using the HTTP server and JSON stdlib. `[x]`
 4. Run unit tests with `nami test` and format code with `nami fmt`. `[x]`
-5. Run `nami build --release` to produce a single native binary with zero memory leaks (`ARC_LIVE=0` / ASan clean). `[ ]` *(zero-leak ARC already verified; `--release` flag pending)*
+5. Run `nami build --release` to produce a single native binary with zero memory leaks (`ARC_LIVE=0` / ASan clean). `[x]`

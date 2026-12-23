@@ -25,6 +25,9 @@ pub const ALL_STD_MODULES: &[&str] = &[
     "std/time",
     "std/json",
     "std/http",
+    "std/crypto",
+    "std/regex",
+    "std/cli",
 ];
 
 pub fn is_std_module(path: &str) -> bool {
@@ -128,6 +131,66 @@ pub fn http_request_type_def() -> StdTypeDef {
             StructFieldInfo {
                 name: "query".to_string(),
                 ty: Type::String,
+                immutable: false,
+            },
+            StructFieldInfo {
+                name: "headers".to_string(),
+                ty: Type::Map(Box::new(Type::String), Box::new(Type::String)),
+                immutable: false,
+            },
+            StructFieldInfo {
+                name: "body".to_string(),
+                ty: Type::String,
+                immutable: false,
+            },
+        ],
+        methods: vec![],
+    }
+}
+
+pub fn http_client_request_type_def() -> StdTypeDef {
+    StdTypeDef {
+        name: "HttpClientRequest",
+        is_ref: false,
+        fields: vec![
+            StructFieldInfo {
+                name: "method".to_string(),
+                ty: Type::String,
+                immutable: false,
+            },
+            StructFieldInfo {
+                name: "url".to_string(),
+                ty: Type::String,
+                immutable: false,
+            },
+            StructFieldInfo {
+                name: "headers".to_string(),
+                ty: Type::Map(Box::new(Type::String), Box::new(Type::String)),
+                immutable: false,
+            },
+            StructFieldInfo {
+                name: "body".to_string(),
+                ty: Type::String,
+                immutable: false,
+            },
+            StructFieldInfo {
+                name: "timeoutMs".to_string(),
+                ty: Type::Int,
+                immutable: false,
+            },
+        ],
+        methods: vec![],
+    }
+}
+
+pub fn http_client_response_type_def() -> StdTypeDef {
+    StdTypeDef {
+        name: "HttpClientResponse",
+        is_ref: false,
+        fields: vec![
+            StructFieldInfo {
+                name: "status".to_string(),
+                ty: Type::Int,
                 immutable: false,
             },
             StructFieldInfo {
@@ -612,6 +675,20 @@ pub fn resolve_std_module(path: &str) -> Option<StdModule> {
                         return_type: Type::String,
                     },
                 ),
+                (
+                    "decodeJSON",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: err_tuple(Type::Named("JsonValue".to_string())),
+                    },
+                ),
+                (
+                    "encodeJSON",
+                    FnSig {
+                        params: vec![Type::Named("JsonValue".to_string())],
+                        return_type: Type::String,
+                    },
+                ),
             ],
             types: vec![json_value_type_def()],
         }),
@@ -668,6 +745,13 @@ pub fn resolve_std_module(path: &str) -> Option<StdModule> {
                     },
                 ),
                 (
+                    "httpRequest",
+                    FnSig {
+                        params: vec![Type::Named("HttpClientRequest".to_string())],
+                        return_type: err_tuple(Type::Named("HttpClientResponse".to_string())),
+                    },
+                ),
+                (
                     "statusResponse",
                     FnSig {
                         params: vec![Type::Int],
@@ -675,7 +759,142 @@ pub fn resolve_std_module(path: &str) -> Option<StdModule> {
                     },
                 ),
             ],
-            types: vec![http_request_type_def(), http_response_type_def()],
+            types: vec![
+                http_request_type_def(),
+                http_response_type_def(),
+                http_client_request_type_def(),
+                http_client_response_type_def(),
+            ],
+        }),
+        "std/crypto" => Some(StdModule {
+            path: "std/crypto",
+            functions: vec![
+                (
+                    "sha256",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: Type::String,
+                    },
+                ),
+                (
+                    "hmacSha256",
+                    FnSig {
+                        params: vec![Type::String, Type::String],
+                        return_type: Type::String,
+                    },
+                ),
+                (
+                    "hexEncode",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: Type::String,
+                    },
+                ),
+                (
+                    "hexDecode",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: err_tuple(Type::String),
+                    },
+                ),
+                (
+                    "base64Encode",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: Type::String,
+                    },
+                ),
+                (
+                    "base64Decode",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: err_tuple(Type::String),
+                    },
+                ),
+            ],
+            types: vec![],
+        }),
+        "std/regex" => Some(StdModule {
+            path: "std/regex",
+            functions: vec![
+                (
+                    "regexMatch",
+                    FnSig {
+                        params: vec![Type::String, Type::String],
+                        return_type: err_tuple(Type::Bool),
+                    },
+                ),
+                (
+                    "regexFind",
+                    FnSig {
+                        params: vec![Type::String, Type::String],
+                        return_type: err_tuple(opt(Type::String)),
+                    },
+                ),
+                (
+                    "regexFindAll",
+                    FnSig {
+                        params: vec![Type::String, Type::String],
+                        return_type: err_tuple(Type::Array(Box::new(Type::String))),
+                    },
+                ),
+                (
+                    "regexReplace",
+                    FnSig {
+                        params: vec![Type::String, Type::String, Type::String],
+                        return_type: err_tuple(Type::String),
+                    },
+                ),
+                (
+                    "regexReplaceAll",
+                    FnSig {
+                        params: vec![Type::String, Type::String, Type::String],
+                        return_type: err_tuple(Type::String),
+                    },
+                ),
+                (
+                    "regexSplit",
+                    FnSig {
+                        params: vec![Type::String, Type::String],
+                        return_type: err_tuple(Type::Array(Box::new(Type::String))),
+                    },
+                ),
+            ],
+            types: vec![],
+        }),
+        "std/cli" => Some(StdModule {
+            path: "std/cli",
+            functions: vec![
+                (
+                    "parseFlags",
+                    FnSig {
+                        params: vec![],
+                        return_type: Type::Map(Box::new(Type::String), Box::new(Type::String)),
+                    },
+                ),
+                (
+                    "getFlag",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: opt(Type::String),
+                    },
+                ),
+                (
+                    "hasFlag",
+                    FnSig {
+                        params: vec![Type::String],
+                        return_type: Type::Bool,
+                    },
+                ),
+                (
+                    "positionalArgs",
+                    FnSig {
+                        params: vec![],
+                        return_type: Type::Array(Box::new(Type::String)),
+                    },
+                ),
+            ],
+            types: vec![],
         }),
         _ => None,
     }

@@ -1533,6 +1533,25 @@ impl Parser {
                     };
                     continue;
                 }
+                TokenKind::Lt
+                    if matches!(&lhs.kind, ExprKind::Ident(n) if n == "decodeJSON") =>
+                {
+                    self.advance(); // consume `<`
+                    let target_type = self.parse_type()?;
+                    self.expect(&TokenKind::Gt, "`>`")?;
+                    self.expect(&TokenKind::LParen, "`(`")?;
+                    let arg = self.parse_expr(0)?;
+                    let end = self.expect(&TokenKind::RParen, "`)`")?;
+                    let span = lhs.span.merge(end.span);
+                    lhs = Expr {
+                        kind: ExprKind::JsonDecode {
+                            target_type,
+                            arg: Box::new(arg),
+                        },
+                        span,
+                    };
+                    continue;
+                }
                 TokenKind::Dot => {
                     self.advance();
                     let (property, end_span) = self.expect_ident("member name")?;

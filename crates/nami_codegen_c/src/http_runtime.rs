@@ -246,6 +246,308 @@ static inline nami_tuple_string_opt_error_t httpPost(nami_str_t url, nami_str_t 
 "#;
 
 impl crate::CGenerator {
+    pub(super) fn emit_http_client_ex_runtime(&mut self) {
+        let code = r#"
+/* ===== std/http client enhanced (httpRequest) ===== */
+#ifndef _WIN32
+#include <sys/time.h>
+#endif
+
+static inline nami_tuple_HttpClientResponse_opt_error_t nami_http_client_ex_err(const char* msg) {
+    size_t n = strlen(msg);
+    char* buf = NULL;
+    nami_str_t s = nami_str_alloc(n + 1, &buf);
+    if (buf) memcpy(buf, msg, n + 1);
+    return (nami_tuple_HttpClientResponse_opt_error_t){
+        .v0 = (HttpClientResponse){
+            .status = 0,
+            .headers = (nami_map_string_string_t){ .entries = NULL, .length = 0, .cap = 0 },
+            .body = nami_str_lit("")
+        },
+        .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = s } }
+    };
+}
+
+static inline nami_tuple_HttpClientResponse_opt_error_t nami_http_parse_raw_response(const char* raw, size_t rlen) {
+    nami_map_string_string_t hdrs = (nami_map_string_string_t){ .entries = NULL, .length = 0, .cap = 0 };
+    const char* sep = strstr(raw, "\r\n\r\n");
+    const char* payload = sep ? (sep + 4) : raw;
+    size_t plen = rlen - (size_t)(payload - raw);
+
+    int64_t status = 0;
+    const char* line_end = strstr(raw, "\r\n");
+    if (line_end) {
+        const char* sp = (const char*)memchr(raw, ' ', (size_t)(line_end - raw));
+        if (sp) {
+            status = (int64_t)strtol(sp + 1, NULL, 10);
+        }
+        const char* cur = line_end + 2;
+        while (sep && cur < sep) {
+            const char* next = strstr(cur, "\r\n");
+            if (!next || next == cur) break;
+            const char* colon = (const char*)memchr(cur, ':', (size_t)(next - cur));
+            if (colon) {
+                size_t klen = (size_t)(colon - cur);
+                const char* vstart = colon + 1;
+                while (vstart < next && (*vstart == ' ' || *vstart == '\t')) vstart++;
+                size_t vlen = (size_t)(next - vstart);
+                char* kbuf = NULL;
+                nami_str_t ks = nami_str_alloc(klen + 1, &kbuf);
+                if (kbuf) { memcpy(kbuf, cur, klen); kbuf[klen] = '\0'; }
+                char* vbuf = NULL;
+                nami_str_t vs = nami_str_alloc(vlen + 1, &vbuf);
+                if (vbuf) { memcpy(vbuf, vstart, vlen); vbuf[vlen] = '\0'; }
+                nami_map_string_string_t_set(&hdrs, ks, vs);
+                nami_str_release(ks);
+                nami_str_release(vs);
+            }
+            cur = next + 2;
+        }
+    }
+    char* out_buf = NULL;
+    nami_str_t out = nami_str_alloc(plen + 1, &out_buf);
+    if (out_buf) {
+        if (plen > 0) memcpy(out_buf, payload, plen);
+        out_buf[plen] = '\0';
+    }
+    return (nami_tuple_HttpClientResponse_opt_error_t){
+        .v0 = (HttpClientResponse){ .status = status, .headers = hdrs, .body = out },
+        .v1 = (nami_opt_error_t){ .has_value = false }
+    };
+}
+
+static void nami_shell_append_sq(char** buf, size_t* len, size_t* cap, const char* s) {
+    size_t sl = strlen(s);
+    size_t need = *len + sl * 4 + 4;
+    if (need > *cap) {
+        size_t ncap = (*cap == 0) ? 256 : *cap;
+        while (ncap < need) ncap *= 2;
+        char* nb = (char*)realloc(*buf, ncap);
+        if (!nb) return;
+        *buf = nb;
+        *cap = ncap;
+    }
+    (*buf)[(*len)++] = '\'';
+    for (size_t i = 0; i < sl; i++) {
+        if (s[i] == '\'') {
+            memcpy(*buf + *len, "'\\''", 4);
+            *len += 4;
+        } else {
+            (*buf)[(*len)++] = s[i];
+        }
+    }
+    (*buf)[(*len)++] = '\'';
+    (*buf)[*len] = '\0';
+}
+
+static void nami_shell_append_raw(char** buf, size_t* len, size_t* cap, const char* s) {
+    size_t sl = strlen(s);
+    size_t need = *len + sl + 1;
+    if (need > *cap) {
+        size_t ncap = (*cap == 0) ? 256 : *cap;
+        while (ncap < need) ncap *= 2;
+        char* nb = (char*)realloc(*buf, ncap);
+        if (!nb) return;
+        *buf = nb;
+        *cap = ncap;
+    }
+    memcpy(*buf + *len, s, sl);
+    *len += sl;
+    (*buf)[*len] = '\0';
+}
+
+static inline nami_tuple_HttpClientResponse_opt_error_t nami_http_client_ex_curl(HttpClientRequest req) {
+    const char* method = (req.method.ptr && req.method.ptr[0]) ? req.method.ptr : "GET";
+    const char* url = req.url.ptr ? req.url.ptr : "";
+    if (!*url) return nami_http_client_ex_err("empty URL");
+    char* cmd = NULL;
+    size_t clen = 0, ccap = 0;
+    nami_shell_append_raw(&cmd, &clen, &ccap, "curl -sS -i -X ");
+    nami_shell_append_sq(&cmd, &clen, &ccap, method);
+    if (req.timeoutMs > 0) {
+        char tbuf[32];
+        double secs = (double)req.timeoutMs / 1000.0;
+        snprintf(tbuf, sizeof(tbuf), " --max-time %.3f", secs);
+        nami_shell_append_raw(&cmd, &clen, &ccap, tbuf);
+    }
+    for (int64_t i = 0; i < req.headers.cap; i++) {
+        if (req.headers.entries[i].state != 1) continue;
+        const char* k = req.headers.entries[i].key.ptr ? req.headers.entries[i].key.ptr : "";
+        const char* v = req.headers.entries[i].value.ptr ? req.headers.entries[i].value.ptr : "";
+        size_t hlen = strlen(k) + strlen(v) + 4;
+        char* hline = (char*)malloc(hlen);
+        if (hline) {
+            snprintf(hline, hlen, "%s: %s", k, v);
+            nami_shell_append_raw(&cmd, &clen, &ccap, " -H ");
+            nami_shell_append_sq(&cmd, &clen, &ccap, hline);
+            free(hline);
+        }
+    }
+    if (req.body.ptr && req.body.ptr[0] != '\0') {
+        nami_shell_append_raw(&cmd, &clen, &ccap, " --data-raw ");
+        nami_shell_append_sq(&cmd, &clen, &ccap, req.body.ptr);
+    }
+    nami_shell_append_raw(&cmd, &clen, &ccap, " ");
+    nami_shell_append_sq(&cmd, &clen, &ccap, url);
+    if (!cmd) return nami_http_client_ex_err("out of memory");
+
+    FILE* fp = popen(cmd, "r");
+    free(cmd);
+    if (!fp) return nami_http_client_ex_err("failed to invoke curl");
+
+    size_t bcap = 4096, blen = 0;
+    char* resp = (char*)malloc(bcap);
+    if (!resp) { pclose(fp); return nami_http_client_ex_err("out of memory"); }
+    size_t nr;
+    while ((nr = fread(resp + blen, 1, bcap - blen - 1, fp)) > 0) {
+        blen += nr;
+        if (bcap - blen - 1 < 512) {
+            bcap *= 2;
+            char* nresp = (char*)realloc(resp, bcap);
+            if (!nresp) { free(resp); pclose(fp); return nami_http_client_ex_err("out of memory"); }
+            resp = nresp;
+        }
+    }
+    int status = pclose(fp);
+    if (status != 0) {
+        free(resp);
+        return nami_http_client_ex_err("HTTPS request failed via curl");
+    }
+    resp[blen] = '\0';
+    nami_tuple_HttpClientResponse_opt_error_t parsed = nami_http_parse_raw_response(resp, blen);
+    free(resp);
+    return parsed;
+}
+
+static inline nami_tuple_HttpClientResponse_opt_error_t httpRequest(HttpClientRequest req) {
+    const char* method = (req.method.ptr && req.method.ptr[0]) ? req.method.ptr : "GET";
+    const char* url = req.url.ptr ? req.url.ptr : "";
+    if (!*url) return nami_http_client_ex_err("empty URL");
+    if (strncmp(url, "https://", 8) == 0) {
+        return nami_http_client_ex_curl(req);
+    }
+    if (strncmp(url, "http://", 7) != 0) {
+        return nami_http_client_ex_err("URL must start with http:// or https://");
+    }
+#ifdef NAMI_HTTP_NO_POSIX
+    return nami_http_client_ex_curl(req);
+#else
+    const char* rest = url + 7;
+    const char* path = strchr(rest, '/');
+    const char* host_end = path ? path : (rest + strlen(rest));
+    if (!path) path = "/";
+    const char* colon = (const char*)memchr(rest, ':', (size_t)(host_end - rest));
+    char host[256];
+    char port[16];
+    if (colon) {
+        size_t hlen = (size_t)(colon - rest);
+        size_t plen = (size_t)(host_end - (colon + 1));
+        if (hlen == 0 || hlen >= sizeof(host) || plen == 0 || plen >= sizeof(port)) {
+            return nami_http_client_ex_err("invalid host or port");
+        }
+        memcpy(host, rest, hlen); host[hlen] = '\0';
+        memcpy(port, colon + 1, plen); port[plen] = '\0';
+    } else {
+        size_t hlen = (size_t)(host_end - rest);
+        if (hlen == 0 || hlen >= sizeof(host)) return nami_http_client_ex_err("invalid host");
+        memcpy(host, rest, hlen); host[hlen] = '\0';
+        memcpy(port, "80", 3);
+    }
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(host, port, &hints, &res) != 0) {
+        return nami_http_client_ex_err("DNS resolution failed");
+    }
+    int fd = -1;
+    for (struct addrinfo* ai = res; ai != NULL; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        if (req.timeoutMs > 0) {
+            struct timeval tv;
+            tv.tv_sec = (time_t)(req.timeoutMs / 1000);
+            tv.tv_usec = (suseconds_t)((req.timeoutMs % 1000) * 1000);
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        }
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return nami_http_client_ex_err("TCP connection failed");
+
+    const char* body = req.body.ptr ? req.body.ptr : "";
+    size_t body_len = strlen(body);
+    char* hdr_buf = NULL;
+    size_t hlen = 0, hcap = 0;
+    nami_shell_append_raw(&hdr_buf, &hlen, &hcap, method);
+    nami_shell_append_raw(&hdr_buf, &hlen, &hcap, " ");
+    nami_shell_append_raw(&hdr_buf, &hlen, &hcap, path);
+    nami_shell_append_raw(&hdr_buf, &hlen, &hcap, " HTTP/1.1\r\nHost: ");
+    nami_shell_append_raw(&hdr_buf, &hlen, &hcap, host);
+    nami_shell_append_raw(&hdr_buf, &hlen, &hcap, "\r\nConnection: close\r\n");
+    for (int64_t i = 0; i < req.headers.cap; i++) {
+        if (req.headers.entries[i].state != 1) continue;
+        const char* k = req.headers.entries[i].key.ptr ? req.headers.entries[i].key.ptr : "";
+        const char* v = req.headers.entries[i].value.ptr ? req.headers.entries[i].value.ptr : "";
+        nami_shell_append_raw(&hdr_buf, &hlen, &hcap, k);
+        nami_shell_append_raw(&hdr_buf, &hlen, &hcap, ": ");
+        nami_shell_append_raw(&hdr_buf, &hlen, &hcap, v);
+        nami_shell_append_raw(&hdr_buf, &hlen, &hcap, "\r\n");
+    }
+    if (body_len > 0) {
+        char cl[64];
+        snprintf(cl, sizeof(cl), "Content-Length: %zu\r\n", body_len);
+        nami_shell_append_raw(&hdr_buf, &hlen, &hcap, cl);
+    }
+    nami_shell_append_raw(&hdr_buf, &hlen, &hcap, "\r\n");
+    if (!hdr_buf) { close(fd); return nami_http_client_ex_err("out of memory"); }
+
+    size_t sent = 0;
+    while (sent < hlen) {
+        ssize_t n = send(fd, hdr_buf + sent, hlen - sent, 0);
+        if (n <= 0) { free(hdr_buf); close(fd); return nami_http_client_ex_err("send failed"); }
+        sent += (size_t)n;
+    }
+    free(hdr_buf);
+    if (body_len > 0) {
+        sent = 0;
+        while (sent < body_len) {
+            ssize_t n = send(fd, body + sent, body_len - sent, 0);
+            if (n <= 0) { close(fd); return nami_http_client_ex_err("send body failed"); }
+            sent += (size_t)n;
+        }
+    }
+
+    size_t rcap = 4096, rlen = 0;
+    char* resp = (char*)malloc(rcap);
+    if (!resp) { close(fd); return nami_http_client_ex_err("out of memory"); }
+    ssize_t nr;
+    while ((nr = recv(fd, resp + rlen, rcap - rlen - 1, 0)) > 0) {
+        rlen += (size_t)nr;
+        if (rcap - rlen - 1 < 512) {
+            rcap *= 2;
+            char* nresp = (char*)realloc(resp, rcap);
+            if (!nresp) { free(resp); close(fd); return nami_http_client_ex_err("out of memory"); }
+            resp = nresp;
+        }
+    }
+    close(fd);
+    resp[rlen] = '\0';
+    nami_tuple_HttpClientResponse_opt_error_t parsed = nami_http_parse_raw_response(resp, rlen);
+    free(resp);
+    return parsed;
+#endif
+}
+"#;
+        self.out.push_str(code);
+        self.out.push('\n');
+    }
+
     pub(super) fn emit_http_server_runtime(&mut self) {
         let code = r#"
 #ifndef _WIN32

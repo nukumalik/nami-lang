@@ -293,6 +293,10 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    JsonDecode {
+        target_type: TypeExpr,
+        arg: Box<Expr>,
+    },
     Member {
         object: Box<Expr>,
         property: String,
