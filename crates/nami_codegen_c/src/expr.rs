@@ -860,6 +860,14 @@ impl CGenerator {
                             });
                         }
                     }
+                    let lt = self.infer_expr(left);
+                    let rt = self.infer_expr(right);
+                    if lt == Type::String && rt == Type::String {
+                        let lc = self.emit_expr(left)?;
+                        let rc = self.emit_expr(right)?;
+                        let op_str = if matches!(op, BinaryOp::Eq) { "==" } else { "!=" };
+                        return Ok(format!("(strcmp(({lc}).ptr, ({rc}).ptr) {op_str} 0)"));
+                    }
                 }
 
                 // Handle null-coalescing `lhs ?? rhs`

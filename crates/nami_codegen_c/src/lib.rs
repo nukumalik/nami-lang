@@ -719,6 +719,39 @@ impl CGenerator {
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
         let uses_http = used.http;
+        let uses_http_server = used.http_server;
+        if uses_http_server {
+            for sname in ["HttpRequest", "HttpResponse"] {
+                if !struct_order.iter().any(|s| s == sname) {
+                    if let Some(m) = nami_types::stdlib::resolve_std_module("std/http") {
+                        if let Some(td) = m.types.iter().find(|t| t.name == sname) {
+                            let fields: Vec<(String, Type)> = td
+                                .fields
+                                .iter()
+                                .map(|f| (f.name.clone(), f.ty.clone()))
+                                .collect();
+                            for (_, fty) in &fields {
+                                register_composite_type(
+                                    fty,
+                                    &mut array_types,
+                                    &mut array_defs,
+                                    &mut map_types,
+                                    &mut map_defs,
+                                    &mut opt_struct_types,
+                                )?;
+                            }
+                            struct_order.push(sname.to_string());
+                            self.structs.insert(sname.to_string(), fields);
+                        }
+                    }
+                }
+            }
+            let h_ty = Type::Fn(
+                vec![Type::Named("HttpRequest".to_string())],
+                Box::new(Type::Named("HttpResponse".to_string())),
+            );
+            self.register_fn_types_in_type(&h_ty)?;
+        }
         if uses_read_file || uses_cwd || uses_http {
             let t_ty = Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]);
             let t_name = c_type_name(&t_ty)?;
@@ -729,7 +762,7 @@ impl CGenerator {
                 ));
             }
         }
-        if uses_write_file || uses_remove_file || uses_fs_extra {
+        if uses_write_file || uses_remove_file || uses_fs_extra || uses_http_server {
             let t_ty = Type::Tuple(vec![Type::Bool, Type::Nullable(Box::new(Type::Error))]);
             let t_name = c_type_name(&t_ty)?;
             if tuple_types.insert(t_name.clone()) {
@@ -1674,6 +1707,9 @@ impl CGenerator {
                 .unwrap();
             }
             writeln!(self.out).unwrap();
+        }
+        if uses_http_server {
+            self.emit_http_server_runtime();
         }
         self.out.push_str(&forward_decls_buf);
         if !self.vtable_buf.is_empty() {

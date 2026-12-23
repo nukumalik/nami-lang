@@ -1635,3 +1635,123 @@ function main(): void {
     );
     assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
 }
+
+#[test]
+fn std_http_server_roundtrip() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let src = format!(
+        r#"
+import {{ serveOn, textResponse, jsonResponse, statusResponse, HttpRequest, HttpResponse }} from "std/http"
+import {{ exit }} from "std/os"
+function main(): void {{
+  const [ok, err] = serveOn("localhost", {port}, (req: HttpRequest) => {{
+    if (req.path == "/hello") {{
+      const resp = textResponse(200, `hi:${{req.query}}`)
+      return resp
+    }}
+    if (req.path == "/echo") {{
+      return jsonResponse(200, req.body)
+    }}
+    if (req.path == "/crlf") {{
+      let hdrs: Map<string, string> = {{}}
+      hdrs.set("X-Bad", "ok\r\nX-Injected: evil")
+      hdrs.set("X-Good", "safe")
+      const r: HttpResponse = {{ status: 200, headers: hdrs, body: "clean" }}
+      return r
+    }}
+    return statusResponse(404)
+  }})
+  if (err != null) {{ exit(1) }}
+}}
+"#
+    );
+
+    let program = parse(&src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+    let tmp = std::env::temp_dir();
+    let stamp = std::process::id();
+    let c_path = tmp.join(format!("nami_http_srv_{stamp}.c"));
+    let bin_path = tmp.join(format!("nami_http_srv_{stamp}"));
+    std::fs::write(&c_path, &c).unwrap();
+    let status = Command::new("cc")
+        .args(["-O2", "-std=c11", "-o"])
+        .arg(&bin_path)
+        .arg(&c_path)
+        .arg("-lm")
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for http server:\n{c}");
+
+    let child = Command::new(&bin_path).spawn().unwrap();
+    let _guard = ChildGuard(child);
+
+    // Wait for server socket to listen
+    let addr = format!("127.0.0.1:{port}");
+    let start = Instant::now();
+    loop {
+        if TcpStream::connect(&addr).is_ok() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "server did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let send_raw = |raw: &[u8]| -> String {
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(raw).unwrap();
+        let mut buf = String::new();
+        s.read_to_string(&mut buf).unwrap();
+        buf
+    };
+
+    // 1. GET with query
+    let r1 = send_raw(b"GET /hello?name=nami HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(r1.starts_with("HTTP/1.1 200 OK\r\n"), "r1={r1}");
+    assert!(r1.ends_with("hi:name=nami"), "r1={r1}");
+
+    // 2. Single-packet POST with headers + body together (C3)
+    let body = "{\"ok\":true}";
+    let req2 = format!(
+        "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let r2 = send_raw(req2.as_bytes());
+    assert!(r2.starts_with("HTTP/1.1 200 OK\r\n"), "r2={r2}");
+    assert!(r2.ends_with(body), "r2={r2}");
+
+    // 3. Malformed request line -> 400
+    let r3 = send_raw(b"BAD\r\n\r\n");
+    assert!(r3.starts_with("HTTP/1.1 400 Bad Request\r\n"), "r3={r3}");
+
+    // 4. Oversized Content-Length (>10 MiB) -> 413 (C3)
+    let r4 = send_raw(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10485761\r\n\r\n");
+    assert!(r4.starts_with("HTTP/1.1 413 Payload Too Large\r\n"), "r4={r4}");
+
+    // 5. Response header with CRLF is dropped (H3)
+    let r5 = send_raw(b"GET /crlf HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(r5.starts_with("HTTP/1.1 200 OK\r\n"), "r5={r5}");
+    assert!(!r5.contains("X-Injected"), "CRLF injection leaked: {r5}");
+    assert!(r5.contains("X-Good: safe\r\n"), "good header missing: {r5}");
+
+    drop(_guard);
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+}
