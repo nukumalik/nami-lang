@@ -177,6 +177,15 @@ static void nami_js_sb_append(char** buf, size_t* len, size_t* cap, const char* 
     (*buf)[*len] = '\0';
 }
 
+static void nami_js_append_i64(char** buf, size_t* len, size_t* cap, int64_t val) {
+    char tmp[32];
+    char* p = tmp + sizeof(tmp);
+    uint64_t u = (val < 0) ? (uint64_t)0 - (uint64_t)val : (uint64_t)val;
+    do { *--p = (char)('0' + (u % 10)); u /= 10; } while (u);
+    if (val < 0) *--p = '-';
+    nami_js_sb_append(buf, len, cap, p, (size_t)((tmp + sizeof(tmp)) - p));
+}
+
 static void nami_js_append_cstr(char** buf, size_t* len, size_t* cap, const char* s) {
     nami_js_sb_append(buf, len, cap, s, strlen(s));
 }
@@ -488,7 +497,7 @@ static nami_str_t nami_js_finish_sb(char* buf, size_t len) {
             Type::Int | Type::I32 | Type::U8 => {
                 writeln!(
                     buf,
-                    "    char tmp[32]; snprintf(tmp, sizeof(tmp), \"%\" PRId64, (int64_t)v); nami_js_append_cstr(buf, len, cap, tmp);"
+                    "    nami_js_append_i64(buf, len, cap, (int64_t)v);"
                 )
                 .unwrap();
             }
@@ -573,7 +582,7 @@ static nami_str_t nami_js_finish_sb(char* buf, size_t len) {
 
         writeln!(
             buf,
-            "static inline nami_str_t nami_json_encode_{key}({c_ty} v) {{ char* buf = NULL; size_t len = 0, cap = 0; nami_json_append_{key}(&buf, &len, &cap, v); return nami_js_finish_sb(buf, len); }}\n"
+            "static inline nami_str_t nami_json_encode_{key}({c_ty} v) {{ char* buf = (char*)malloc(256); size_t len = 0, cap = buf ? 256 : 0; if (buf) buf[0] = '\\0'; nami_json_append_{key}(&buf, &len, &cap, v); return nami_js_finish_sb(buf, len); }}\n"
         )
         .unwrap();
         self.json_serde_buf.push_str(&buf);
