@@ -10,6 +10,7 @@ use std::{env, fs, process};
 mod diagnostics;
 mod fmt;
 mod lsp;
+mod pkg;
 
 use diagnostics::format_diagnostic;
 use nami_codegen_c::{collect_link_libs, emit_c, emit_c_tests, program_uses_async};
@@ -22,7 +23,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage: nami <lex|parse|check|emit-c|build|run|test|fmt|init|lsp> [file.nm|dir] [-o <output>|--release|--strip|--check]"
+            "Usage: nami <lex|parse|check|emit-c|build|run|test|fmt|init|add|install|lsp> [file.nm|dir] [-o <output>|--release|--strip|--check]"
         );
         process::exit(1);
     }
@@ -30,6 +31,25 @@ fn main() {
     let cmd = args[1].as_str();
     if cmd == "lsp" {
         lsp::run_lsp_server();
+        return;
+    }
+    if cmd == "add" {
+        if let Err(err) = pkg::cmd_add(Path::new("."), &args[2..]) {
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
+        return;
+    }
+    if cmd == "install" {
+        let dir = if args.len() >= 3 && !args[2].starts_with('-') {
+            Path::new(&args[2])
+        } else {
+            Path::new(".")
+        };
+        if let Err(err) = pkg::cmd_install(dir) {
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
         return;
     }
     let (explicit_path, rest_args) = if args.len() >= 3 && !args[2].starts_with('-') {
@@ -115,7 +135,14 @@ fn main() {
                     .unwrap_or("nami_out");
                 PathBuf::from(stem)
             });
-            let (c_code, libs, json_c) = compile_to_c_for_build(path);
+            let (c_code, mut libs, json_c) = compile_to_c_for_build(path);
+            let (m_flags, m_libs) = pkg::collect_manifest_cc_flags(path);
+            extra_cc_flags.extend(m_flags);
+            for l in m_libs {
+                if !libs.contains(&l) {
+                    libs.push(l);
+                }
+            }
             let extra_objs = ensure_json_cache_obj(json_c.as_deref());
             build_native(
                 &c_code,
@@ -129,7 +156,7 @@ fn main() {
             println!("Built native binary: {}", out_path.display());
         }
         "run" => {
-            let (c_code, libs, json_c) = compile_to_c_for_build(path);
+            let (c_code, mut libs, json_c) = compile_to_c_for_build(path);
             let extra_objs = ensure_json_cache_obj(json_c.as_deref());
             let stem = path
                 .file_stem()
@@ -165,6 +192,13 @@ fn main() {
                         i += 1;
                     }
                     _ => i += 1,
+                }
+            }
+            let (m_flags, m_libs) = pkg::collect_manifest_cc_flags(path);
+            extra_cc_flags.extend(m_flags);
+            for l in m_libs {
+                if !libs.contains(&l) {
+                    libs.push(l);
                 }
             }
             build_native(
@@ -288,14 +322,18 @@ fn main() {
                 .ok()
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| "nami-app".to_string());
-            let files: [(&str, String); 3] = [
+            let files: [(&str, String); 4] = [
+                (
+                    "nami.toml",
+                    pkg::default_manifest_toml(&proj_name),
+                ),
                 (
                     "main.nm",
                     format!(
                         "import {{ println }} from \"std/io\"\n\nfunction greet(name: string): string {{\n  return `Hello, ${{name}}!`\n}}\n\nfunction main(): void {{\n  println(greet(\"{proj_name}\"))\n}}\n\ntest \"greet works\" {{\n  assertEq(greet(\"Nami\"), \"Hello, Nami!\")\n}}\n"
                     ),
                 ),
-                (".gitignore", "/target\n*.out\n".to_string()),
+                (".gitignore", "/target\n.nami/\n*.out\n".to_string()),
                 (
                     "README.md",
                     format!(
@@ -396,12 +434,16 @@ impl ModuleLoader {
         } else {
             base_dir.join(format!("{spec}.nm"))
         };
-        fs::canonicalize(&candidate).map_err(|e| {
-            format!(
-                "Module error: cannot resolve `{spec}` from `{}` ({e})",
-                from_file.display()
-            )
-        })
+        if let Ok(resolved) = fs::canonicalize(&candidate) {
+            return Ok(resolved);
+        }
+        if let Some(pkg_entry) = pkg::resolve_installed_package(from_file, spec) {
+            return Ok(pkg_entry);
+        }
+        Err(format!(
+            "Module error: cannot resolve `{spec}` from `{}`",
+            from_file.display()
+        ))
     }
 
     fn load(&mut self, path: &Path) -> Result<(), String> {

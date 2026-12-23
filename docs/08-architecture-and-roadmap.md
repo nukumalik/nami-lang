@@ -48,7 +48,6 @@ cc -O2 -std=c11 → native binary
 ## Current Limitations (`v0.3` in progress)
 
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
-- No Git-based package manager yet.
 - `nami build` defaults to debug (`-O0 -g`); pass `--release` (`-O2 -DNDEBUG`) and optionally `--strip` for production binaries.
 
 ## Roadmap
@@ -119,12 +118,12 @@ cc -O2 -std=c11 → native binary
 ### 4. Toolchain, Testing & Developer Experience
 
 - [x] CLI `nami`: `init`, `run`, `build`, `test`, `fmt [--check]`, `check`, `emit-c`, `lsp` with default debug (`-O0 -g`), `--release` (`-O2 -DNDEBUG`), and `--strip` build profiles
-- [ ] Integrated Git-based package manager (`nami add`, `nami install`, `nami.toml`, `nami.lock`)
+- [x] Integrated Git-based package manager (`nami add`, `nami install`, `nami.toml`, `nami.lock`)
 - [x] `rustc`-style compiler diagnostics (source line/column, ANSI color, multi-file tracking, `help:` & typo hints)
 - [x] Internal compiler test suite (`cargo test --workspace`) + ASan/UBSan/ARC CI checks
 - [x] Minimal LSP & VS Code extension (`.nm` syntax highlighting, inline diagnostics, hover, formatting, completion, go-to-definition)
 - [x] Complete docs & end-to-end sample apps (`docs/11-stdlib.md`, `examples/sqlite3/`, `examples/extern_c_custom/`)
-- [ ] Stability policy: commit to no breaking changes for core features across `v1.x`
+- [x] Stability policy: commit to no breaking changes for core features across `v1.x` ([docs/12-stability-policy.md](12-stability-policy.md))
 
 ### 5. Out of Scope for v1.0 (Deferred to v1.1+ / v2.0)
 
@@ -140,7 +139,7 @@ cc -O2 -std=c11 → native binary
 A developer can complete this end-to-end flow from scratch without workarounds:
 
 1. Run `nami init api-app` to scaffold a new project. `[x]`
-2. Add a Git dependency or C library (e.g., `sqlite3`) via `nami.toml` and `extern "C"`. `[ ]`
+2. Add a Git dependency or C library (e.g., `sqlite3`) via `nami.toml` and `extern "C"`. `[x]`
 3. Build a simple REST API using the HTTP server and JSON stdlib. `[x]`
 4. Run unit tests with `nami test` and format code with `nami fmt`. `[x]`
 5. Run `nami build --release` to produce a single native binary with zero memory leaks (`ARC_LIVE=0` / ASan clean). `[x]`
