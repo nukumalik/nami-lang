@@ -164,6 +164,7 @@ pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
         Type::Bool => Ok("bool".to_string()),
         Type::String => Ok("nami_str_t".to_string()),
         Type::Void => Ok("void".to_string()),
+        Type::Ptr => Ok("void*".to_string()),
         Type::Error => Ok("nami_error_t".to_string()),
         Type::Named(name) => Ok(name.clone()),
         Type::Array(inner) => Ok(format!("nami_arr_{}_t", c_mangle_part(inner)?)),
@@ -172,6 +173,7 @@ pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
             c_mangle_part(k)?,
             c_mangle_part(v)?
         )),
+        Type::Promise(inner) => Ok(format!("nami_promise_{}_t", c_mangle_part(inner)?)),
         Type::Weak(inner) => match inner.as_ref() {
             Type::Named(name) => Ok(format!("nami_weak_{name}_t")),
             other => Err(CodegenError {
@@ -186,6 +188,7 @@ pub(crate) fn c_type_name(ty: &Type) -> Result<String, CodegenError> {
             Type::F32 => Ok("nami_opt_f32_t".to_string()),
             Type::Bool => Ok("nami_opt_bool_t".to_string()),
             Type::String => Ok("nami_opt_string_t".to_string()),
+            Type::Ptr => Ok("nami_opt_ptr_t".to_string()),
             Type::Error => Ok("nami_opt_error_t".to_string()),
             Type::Named(name) => Ok(format!("nami_opt_{name}_t")),
             Type::Array(_) | Type::Map(_, _) => Ok(format!("nami_opt_{}_t", c_mangle_part(inner)?)),
@@ -247,12 +250,21 @@ pub(crate) fn c_mangle_part(ty: &Type) -> Result<String, CodegenError> {
         Type::Bool => Ok("bool".to_string()),
         Type::String => Ok("string".to_string()),
         Type::Void => Ok("void".to_string()),
+        Type::Ptr => Ok("ptr".to_string()),
         Type::Error => Ok("error".to_string()),
         Type::Named(name) => Ok(name.clone()),
         Type::Weak(inner) => Ok(format!("weak_{}", c_mangle_part(inner)?)),
         Type::Nullable(inner) => Ok(format!("opt_{}", c_mangle_part(inner)?)),
         Type::Array(inner) => Ok(format!("arr_{}", c_mangle_part(inner)?)),
         Type::Map(k, v) => Ok(format!("map_{}_{}", c_mangle_part(k)?, c_mangle_part(v)?)),
+        Type::Promise(inner) => Ok(format!("promise_{}", c_mangle_part(inner)?)),
+        Type::Tuple(elems) => {
+            let mut parts = Vec::with_capacity(elems.len());
+            for e in elems {
+                parts.push(c_mangle_part(e)?);
+            }
+            Ok(format!("tuple_{}", parts.join("_")))
+        }
         Type::Fn(params, ret) => {
             let mut parts = Vec::with_capacity(params.len());
             for p in params {
@@ -284,6 +296,8 @@ pub(crate) fn c_fn_name(name: &str) -> String {
             | "cwd"
             | "httpGet"
             | "httpPost"
+            | "sleepAsync"
+            | "readFileAsync"
             | "parseJSON"
             | "toJSON"
             | "exit"

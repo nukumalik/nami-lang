@@ -135,6 +135,22 @@ impl CGenerator {
             .any(|scope| scope.iter().any(|(v, _)| v == name))
     }
 
+    pub(super) fn is_owned_in_top_scope(&self, name: &str) -> bool {
+        self.owned_scopes
+            .last()
+            .is_some_and(|scope| scope.iter().any(|(v, _)| v == name))
+    }
+
+    pub(super) fn untrack_owned_in_top_scope(&mut self, name: &str) -> bool {
+        if let Some(scope) = self.owned_scopes.last_mut()
+            && let Some(pos) = scope.iter().rposition(|(v, _)| v == name)
+        {
+            scope.remove(pos);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn emit_top_scope_releases(&mut self) {
         if let Some(vars) = self.owned_scopes.last().cloned() {
             for (v, ty) in vars.iter().rev() {

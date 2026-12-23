@@ -6,12 +6,13 @@ impl CGenerator {
         parts: &[TemplatePart],
     ) -> Result<(String, Vec<String>), CodegenError> {
         let mut temps = Vec::new();
-        let has_expr = parts.iter().any(|p| matches!(p, TemplatePart::Expr(_)));
+        let has_expr = parts.iter().any(|p| matches!(p, TemplatePart::Expr { .. }));
         let all_fast = has_expr
             && parts.iter().all(|p| match p {
                 TemplatePart::Literal(_) => true,
-                TemplatePart::Expr(e) => {
-                    matches!(self.infer_expr(e), Type::String | Type::Int | Type::Bool)
+                TemplatePart::Expr { expr: e, format } => {
+                    format.is_none()
+                        && matches!(self.infer_expr(e), Type::String | Type::Int | Type::Bool)
                 }
             });
         if all_fast {
@@ -25,7 +26,7 @@ impl CGenerator {
                             segs.push((esc, format!("(size_t){}", lit.len())));
                         }
                     }
-                    TemplatePart::Expr(inner) => {
+                    TemplatePart::Expr { expr: inner, .. } => {
                         let ty = self.infer_expr(inner);
                         let expr_c = self.emit_expr(inner)?;
                         match ty {
@@ -152,45 +153,104 @@ impl CGenerator {
                         }
                     }
                 }
-                TemplatePart::Expr(inner) => {
+                TemplatePart::Expr {
+                    expr: inner,
+                    format,
+                } => {
                     let ty = self.infer_expr(inner);
                     let expr_c = self.emit_expr(inner)?;
-                    match ty {
-                        Type::Int => {
-                            fmt_buf.push_str("%\" PRId64 \"");
-                            args.push(expr_c);
-                        }
-                        Type::I32 | Type::U8 => {
-                            fmt_buf.push_str("%\" PRId64 \"");
-                            args.push(format!("(int64_t)({expr_c})"));
-                        }
-                        Type::Float | Type::F32 => {
-                            fmt_buf.push_str("%g");
-                            args.push(format!("(double)({expr_c})"));
-                        }
-                        Type::Bool => {
-                            fmt_buf.push_str("%s");
-                            args.push(format!("({expr_c}) ? \"true\" : \"false\""));
-                        }
-                        Type::String => {
-                            fmt_buf.push_str("%s");
-                            if is_borrowed_expr(inner) || matches!(inner.kind, ExprKind::String(_))
-                            {
-                                args.push(format!("({expr_c}).ptr"));
-                            } else {
-                                let tmp = self.next_tmp("tstr");
+                    if let Some(spec_str) = format {
+                        let spec =
+                            parse_format_spec(spec_str).map_err(|e| CodegenError { message: e })?;
+                        let tmp = self.next_tmp("tfmt");
+                        match spec {
+                            FormatKind::FixedFloat {
+                                width,
+                                precision,
+                                zero_pad,
+                            } => {
+                                let w = width.unwrap_or(0);
+                                let zp = if zero_pad { 1 } else { 0 };
                                 self.write_indent();
-                                writeln!(self.out, "const nami_str_t {tmp} = {expr_c};").unwrap();
-                                args.push(format!("{tmp}.ptr"));
-                                temps.push(tmp);
+                                writeln!(
+                                    self.out,
+                                    "const nami_str_t {tmp} = nami_fmt_float((double)({expr_c}), {w}, {precision}, {zp});"
+                                )
+                                .unwrap();
+                            }
+                            FormatKind::IntDec { width, zero_pad }
+                            | FormatKind::IntHex {
+                                width, zero_pad, ..
+                            }
+                            | FormatKind::IntOct { width, zero_pad }
+                            | FormatKind::IntBin { width, zero_pad } => {
+                                let (base, upper) = match spec {
+                                    FormatKind::IntDec { .. } => (10, 0),
+                                    FormatKind::IntHex { upper, .. } => {
+                                        (16, if upper { 1 } else { 0 })
+                                    }
+                                    FormatKind::IntOct { .. } => (8, 0),
+                                    FormatKind::IntBin { .. } => (2, 0),
+                                    _ => unreachable!(),
+                                };
+                                let w = width.unwrap_or(0);
+                                let zp = if zero_pad { 1 } else { 0 };
+                                let bit_width = match ty {
+                                    Type::U8 => 8,
+                                    Type::I32 => 32,
+                                    _ => 64,
+                                };
+                                self.write_indent();
+                                writeln!(
+                                    self.out,
+                                    "const nami_str_t {tmp} = nami_fmt_int((int64_t)({expr_c}), {base}, {upper}, {w}, {zp}, {bit_width});"
+                                )
+                                .unwrap();
                             }
                         }
-                        other => {
-                            return Err(CodegenError {
-                                message: format!(
-                                    "template interpolation codegen does not support type `{other}`"
-                                ),
-                            });
+                        fmt_buf.push_str("%s");
+                        args.push(format!("{tmp}.ptr"));
+                        temps.push(tmp);
+                    } else {
+                        match ty {
+                            Type::Int => {
+                                fmt_buf.push_str("%\" PRId64 \"");
+                                args.push(expr_c);
+                            }
+                            Type::I32 | Type::U8 => {
+                                fmt_buf.push_str("%\" PRId64 \"");
+                                args.push(format!("(int64_t)({expr_c})"));
+                            }
+                            Type::Float | Type::F32 => {
+                                fmt_buf.push_str("%g");
+                                args.push(format!("(double)({expr_c})"));
+                            }
+                            Type::Bool => {
+                                fmt_buf.push_str("%s");
+                                args.push(format!("({expr_c}) ? \"true\" : \"false\""));
+                            }
+                            Type::String => {
+                                fmt_buf.push_str("%s");
+                                if is_borrowed_expr(inner)
+                                    || matches!(inner.kind, ExprKind::String(_))
+                                {
+                                    args.push(format!("({expr_c}).ptr"));
+                                } else {
+                                    let tmp = self.next_tmp("tstr");
+                                    self.write_indent();
+                                    writeln!(self.out, "const nami_str_t {tmp} = {expr_c};")
+                                        .unwrap();
+                                    args.push(format!("{tmp}.ptr"));
+                                    temps.push(tmp);
+                                }
+                            }
+                            other => {
+                                return Err(CodegenError {
+                                    message: format!(
+                                        "template interpolation codegen does not support type `{other}`"
+                                    ),
+                                });
+                            }
                         }
                     }
                 }
@@ -566,32 +626,94 @@ impl CGenerator {
                                 }
                             }
                         }
-                        TemplatePart::Expr(inner) => {
+                        TemplatePart::Expr {
+                            expr: inner,
+                            format,
+                        } => {
                             let ty = self.infer_expr(inner);
                             let expr_c = self.emit_expr(inner)?;
-                            match ty {
-                                Type::Int => {
-                                    fmt_buf.push_str("%\" PRId64 \"");
-                                    args.push(expr_c);
+                            if let Some(spec_str) = format {
+                                let spec = parse_format_spec(spec_str)
+                                    .map_err(|e| CodegenError { message: e })?;
+                                let tmp = self.next_tmp("tfmt");
+                                match spec {
+                                    FormatKind::FixedFloat {
+                                        width,
+                                        precision,
+                                        zero_pad,
+                                    } => {
+                                        let w = width.unwrap_or(0);
+                                        let zp = if zero_pad { 1 } else { 0 };
+                                        self.write_indent();
+                                        writeln!(
+                                            self.out,
+                                            "const nami_str_t {tmp} = nami_fmt_float((double)({expr_c}), {w}, {precision}, {zp});"
+                                        )
+                                        .unwrap();
+                                    }
+                                    FormatKind::IntDec { width, zero_pad }
+                                    | FormatKind::IntHex {
+                                        width, zero_pad, ..
+                                    }
+                                    | FormatKind::IntOct { width, zero_pad }
+                                    | FormatKind::IntBin { width, zero_pad } => {
+                                        let (base, upper) = match spec {
+                                            FormatKind::IntDec { .. } => (10, 0),
+                                            FormatKind::IntHex { upper, .. } => {
+                                                (16, if upper { 1 } else { 0 })
+                                            }
+                                            FormatKind::IntOct { .. } => (8, 0),
+                                            FormatKind::IntBin { .. } => (2, 0),
+                                            _ => unreachable!(),
+                                        };
+                                        let w = width.unwrap_or(0);
+                                        let zp = if zero_pad { 1 } else { 0 };
+                                        let bit_width = match ty {
+                                            Type::U8 => 8,
+                                            Type::I32 => 32,
+                                            _ => 64,
+                                        };
+                                        self.write_indent();
+                                        writeln!(
+                                            self.out,
+                                            "const nami_str_t {tmp} = nami_fmt_int((int64_t)({expr_c}), {base}, {upper}, {w}, {zp}, {bit_width});"
+                                        )
+                                        .unwrap();
+                                    }
                                 }
-                                Type::Float => {
-                                    fmt_buf.push_str("%g");
-                                    args.push(expr_c);
-                                }
-                                Type::Bool => {
-                                    fmt_buf.push_str("%s");
-                                    args.push(format!("({expr_c}) ? \"true\" : \"false\""));
-                                }
-                                Type::String => {
-                                    fmt_buf.push_str("%s");
-                                    args.push(format!("({expr_c}).ptr"));
-                                }
-                                other => {
-                                    return Err(CodegenError {
-                                        message: format!(
-                                            "template interpolation codegen does not support type `{other}`"
-                                        ),
-                                    });
+                                fmt_buf.push_str("%s");
+                                args.push(format!("{tmp}.ptr"));
+                                // Note: inline temp tracked in outer scope if supported
+                                self.track_owned_var(tmp, Type::String);
+                            } else {
+                                match ty {
+                                    Type::Int => {
+                                        fmt_buf.push_str("%\" PRId64 \"");
+                                        args.push(expr_c);
+                                    }
+                                    Type::I32 | Type::U8 => {
+                                        fmt_buf.push_str("%\" PRId64 \"");
+                                        args.push(format!("(int64_t)({expr_c})"));
+                                    }
+                                    Type::Float | Type::F32 => {
+                                        fmt_buf.push_str("%g");
+                                        args.push(format!("(double)({expr_c})"));
+                                    }
+                                    Type::Bool => {
+                                        fmt_buf.push_str("%s");
+                                        args.push(format!("({expr_c}) ? \"true\" : \"false\""));
+                                    }
+                                    Type::String => {
+                                        fmt_buf.push_str("%s");
+                                        args.push(format!("({expr_c}).ptr"));
+                                    }
+                                    other => {
+                                        return Err(CodegenError {
+                                            message: format!(
+                                                "template interpolation codegen does not support type `{other}`"
+                                            ),
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -1025,7 +1147,11 @@ impl CGenerator {
                 for (i, arg) in args.iter().enumerate() {
                     rendered.push(self.emit_expr_as(arg, param_tys.get(i))?);
                 }
-                let call_name = c_fn_name(name);
+                let call_name = if self.extern_fns.contains_key(name) {
+                    format!("nami_ext_{name}")
+                } else {
+                    c_fn_name(name)
+                };
                 Ok(format!("{call_name}({})", rendered.join(", ")))
             }
             ExprKind::Member { object, property } => {
@@ -1124,6 +1250,37 @@ impl CGenerator {
                 return_type,
                 body,
             } => self.emit_closure(params, return_type.as_ref(), body),
+            ExprKind::Await { expr: inner } => {
+                let inner_ty = self.infer_expr(inner);
+                let is_lvalue = matches!(inner.kind, ExprKind::Ident(_));
+                let inner_c = self.emit_expr(inner)?;
+                match inner_ty {
+                    Type::Promise(val_ty) => match *val_ty {
+                        Type::Void => {
+                            if is_lvalue {
+                                Ok(format!("nami_await_void(&{inner_c})"))
+                            } else {
+                                Ok(format!("nami_await_void_once({inner_c})"))
+                            }
+                        }
+                        Type::Tuple(ref elems)
+                            if elems.len() == 2
+                                && elems[0] == Type::String
+                                && matches!(&elems[1], Type::Nullable(e) if **e == Type::Error) =>
+                        {
+                            if is_lvalue {
+                                Ok(format!("nami_await_read_file(&{inner_c})"))
+                            } else {
+                                Ok(format!("nami_await_read_file_once({inner_c})"))
+                            }
+                        }
+                        _ => Ok(format!("({inner_c}).value")),
+                    },
+                    other => Err(CodegenError {
+                        message: format!("await codegen expected Promise<T>, got `{other}`"),
+                    }),
+                }
+            }
             ExprKind::Try { .. } | ExprKind::Arrow { .. } => Err(CodegenError {
                 message: "standalone `?` / arrow expression is not supported in this position"
                     .to_string(),
@@ -1330,6 +1487,10 @@ impl CGenerator {
                     Type::Nullable(Box::new(ft))
                 }
             }
+            ExprKind::Await { expr: inner } => match self.infer_expr(inner) {
+                Type::Promise(val_ty) => *val_ty,
+                _ => Type::Unknown,
+            },
             ExprKind::Try { expr: inner } => match self.infer_expr(inner) {
                 Type::Tuple(elems) if elems.len() == 2 => elems[0].clone(),
                 Type::Nullable(unwrapped) => *unwrapped,
@@ -1341,26 +1502,39 @@ impl CGenerator {
             },
             ExprKind::Switch { subject, arms } => {
                 let subj_ty = self.infer_expr(subject);
-                let (Type::Named(union_name), Some(first_arm)) = (subj_ty, arms.first()) else {
+                let Some(first_arm) = arms.first() else {
                     return Type::Unknown;
                 };
-                let Some(union_info) = self.unions.get(&union_name) else {
-                    return Type::Unknown;
-                };
-                let Some(variant) = union_info
-                    .variants
-                    .iter()
-                    .find(|v| v.tag_value == first_arm.tag_value)
-                else {
-                    return Type::Unknown;
-                };
-                let mut temp = Vec::with_capacity(first_arm.bindings.len());
-                for b_name in &first_arm.bindings {
-                    if let Some((_, fty)) = variant.fields.iter().find(|(n, _)| n == b_name) {
-                        temp.push((b_name.clone(), fty.clone()));
+                match (&subj_ty, &first_arm.pattern) {
+                    (
+                        Type::Named(union_name),
+                        SwitchPattern::Variant {
+                            tag_value,
+                            bindings,
+                            ..
+                        },
+                    ) => {
+                        let Some(union_info) = self.unions.get(union_name) else {
+                            return Type::Unknown;
+                        };
+                        let Some(variant) = union_info
+                            .variants
+                            .iter()
+                            .find(|v| &v.tag_value == tag_value)
+                        else {
+                            return Type::Unknown;
+                        };
+                        let mut temp = Vec::with_capacity(bindings.len());
+                        for b_name in bindings {
+                            if let Some((_, fty)) = variant.fields.iter().find(|(n, _)| n == b_name)
+                            {
+                                temp.push((b_name.clone(), fty.clone()));
+                            }
+                        }
+                        self.infer_expr_with_bindings(&first_arm.body, &temp)
                     }
+                    _ => self.infer_expr(&first_arm.body),
                 }
-                self.infer_expr_with_bindings(&first_arm.body, &temp)
             }
             ExprKind::Closure {
                 params,
@@ -1766,7 +1940,7 @@ impl CGenerator {
             }
             ExprKind::Template(parts) => {
                 for p in parts {
-                    if let TemplatePart::Expr(e) = p {
+                    if let TemplatePart::Expr { expr: e, .. } = p {
                         self.collect_free_vars_expr(e, locals, seen, out);
                     }
                 }
@@ -1781,7 +1955,9 @@ impl CGenerator {
                     self.collect_free_vars_expr(e, locals, seen, out);
                 }
             }
-            ExprKind::Unary { expr: inner, .. } | ExprKind::Try { expr: inner } => {
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Try { expr: inner }
+            | ExprKind::Await { expr: inner } => {
                 self.collect_free_vars_expr(inner, locals, seen, out);
             }
             ExprKind::Binary { left, right, .. } => {
@@ -1817,8 +1993,10 @@ impl CGenerator {
                 self.collect_free_vars_expr(subject, locals, seen, out);
                 for arm in arms {
                     let mut inner = locals.clone();
-                    for b in &arm.bindings {
-                        inner.insert(b.clone());
+                    if let SwitchPattern::Variant { bindings, .. } = &arm.pattern {
+                        for b in bindings {
+                            inner.insert(b.clone());
+                        }
                     }
                     self.collect_free_vars_expr(&arm.body, &inner, seen, out);
                 }

@@ -12,13 +12,20 @@ pub struct UsedBuiltins {
     pub remove_file: bool,
     pub cwd: bool,
     pub http: bool,
+    pub uses_async: bool,
+    pub fmt_spec: bool,
 }
 
 pub fn collect_used_builtins(program: &Program) -> UsedBuiltins {
     let mut used = UsedBuiltins::default();
     for item in &program.items {
         match item {
-            Item::Function(func) => scan_block(&func.body, &mut used),
+            Item::Function(func) => {
+                if func.is_async {
+                    used.uses_async = true;
+                }
+                scan_block(&func.body, &mut used);
+            }
             Item::TestDecl(td) => scan_block(&td.body, &mut used),
             _ => {}
         }
@@ -105,6 +112,7 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
                     "removeFile" => used.remove_file = true,
                     "cwd" => used.cwd = true,
                     "httpGet" | "httpPost" => used.http = true,
+                    "sleepAsync" | "readFileAsync" => used.uses_async = true,
                     _ => {}
                 },
                 ExprKind::Member { property, .. } if property == "split" => {
@@ -119,10 +127,17 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
         }
         ExprKind::Template(parts) => {
             for p in parts {
-                if let nami_parser::ast::TemplatePart::Expr(e) = p {
+                if let nami_parser::ast::TemplatePart::Expr { expr: e, format } = p {
+                    if format.is_some() {
+                        used.fmt_spec = true;
+                    }
                     scan_expr(e, used);
                 }
             }
+        }
+        ExprKind::Await { expr: inner } => {
+            used.uses_async = true;
+            scan_expr(inner, used);
         }
         ExprKind::Unary { expr: inner, .. } | ExprKind::Try { expr: inner } => {
             scan_expr(inner, used);

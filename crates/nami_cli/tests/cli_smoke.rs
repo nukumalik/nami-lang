@@ -132,3 +132,39 @@ fn runs_multi_file_modules_and_enforces_export_and_cycles() {
         String::from_utf8_lossy(&cyc_out.stderr)
     );
 }
+
+#[test]
+fn fmt_round_trips_format_specifiers_and_switch_default() {
+    let dir = std::env::temp_dir().join(format!("nami_fmt_rt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sample.nm");
+    let src = "function f(n: int): string {\n  const s = `${n:04d} ${n:08b} ${3.5:07.2f}`\n  return switch (n) {\n    case -1 => \"neg\"\n    default => s\n  }\n}\n";
+    std::fs::write(&file, src).unwrap();
+
+    let fmt_out = Command::new(nami_bin())
+        .args(["fmt", "--check"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        fmt_out.status.success(),
+        "fmt --check failed: {}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(after, src);
+
+    let check_out = Command::new(nami_bin())
+        .arg("check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        check_out.status.success(),
+        "check failed after fmt: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+}

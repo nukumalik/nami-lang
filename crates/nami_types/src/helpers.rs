@@ -10,6 +10,7 @@ pub fn type_key(ty: &Type) -> String {
         Type::Bool => "bool".to_string(),
         Type::String => "string".to_string(),
         Type::Void => "void".to_string(),
+        Type::Ptr => "ptr".to_string(),
         Type::Error => "Error".to_string(),
         Type::Null => "null".to_string(),
         Type::Named(name) => name.clone(),
@@ -135,6 +136,7 @@ fn expr_mutates_self(expr: &Expr, recv_key: &str, mutating: &HashSet<(String, St
         ExprKind::Member { object, .. }
         | ExprKind::OptionalMember { object, .. }
         | ExprKind::Try { expr: object }
+        | ExprKind::Await { expr: object }
         | ExprKind::Arrow { body: object, .. } => expr_mutates_self(object, recv_key, mutating),
         ExprKind::Closure { body, .. } => block_mutates_self(body, recv_key, mutating),
         ExprKind::Tuple(elems) => elems
@@ -150,7 +152,7 @@ fn expr_mutates_self(expr: &Expr, recv_key: &str, mutating: &HashSet<(String, St
                     .any(|a| expr_mutates_self(&a.body, recv_key, mutating))
         }
         ExprKind::Template(parts) => parts.iter().any(|p| match p {
-            TemplatePart::Expr(e) => expr_mutates_self(e, recv_key, mutating),
+            TemplatePart::Expr { expr: e, .. } => expr_mutates_self(e, recv_key, mutating),
             TemplatePart::Literal(_) => false,
         }),
         _ => false,
@@ -208,6 +210,7 @@ pub fn resolve_type(ty: &TypeExpr) -> Type {
         TypeKind::Bool => Type::Bool,
         TypeKind::String => Type::String,
         TypeKind::Void => Type::Void,
+        TypeKind::Ptr => Type::Ptr,
         TypeKind::Error => Type::Error,
         TypeKind::Named(name) => Type::Named(name.clone()),
         TypeKind::Generic(name, args) => {
@@ -218,6 +221,7 @@ pub fn resolve_type(ty: &TypeExpr) -> Type {
         TypeKind::Weak(inner) => Type::Weak(Box::new(resolve_type(inner))),
         TypeKind::Array(inner) => Type::Array(Box::new(resolve_type(inner))),
         TypeKind::Map(k, v) => Type::Map(Box::new(resolve_type(k)), Box::new(resolve_type(v))),
+        TypeKind::Promise(inner) => Type::Promise(Box::new(resolve_type(inner))),
         TypeKind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve_type).collect()),
         TypeKind::Fn(params, ret) => Type::Fn(
             params.iter().map(resolve_type).collect(),

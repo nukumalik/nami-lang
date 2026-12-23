@@ -3,10 +3,10 @@ pub mod ast;
 use std::fmt;
 
 use ast::{
-    BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, ImportDecl,
-    InterfaceDecl, InterfaceMethod, Item, Param, Program, Stmt, StructField, SwitchArm, TagValue,
-    TemplatePart, TestDecl, TypeDecl, TypeExpr, TypeKind, TypeParam, UnaryOp, UnionDecl,
-    UnionVariant,
+    BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, ExternBlockDecl, ExternFnDecl,
+    FunctionDecl, ImportDecl, InterfaceDecl, InterfaceMethod, Item, Param, Program, Stmt,
+    StructField, SwitchArm, SwitchPattern, TagValue, TemplatePart, TestDecl, TypeDecl, TypeExpr,
+    TypeKind, TypeParam, UnaryOp, UnionDecl, UnionVariant,
 };
 use nami_lexer::{Lexer, Span, Token, TokenKind};
 
@@ -30,16 +30,25 @@ impl std::error::Error for ParseError {}
 
 pub fn parse(src: &str) -> Result<Program, ParseError> {
     let tokens = Lexer::new(src).tokenize();
-    Parser::new(tokens).parse_program()
+    Parser::new_with_src(tokens, src).parse_program()
 }
 
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    src: Option<String>,
 }
 
 impl Parser {
-    pub fn new(mut tokens: Vec<Token>) -> Self {
+    pub fn new(tokens: Vec<Token>) -> Self {
+        Self::new_inner(tokens, None)
+    }
+
+    pub fn new_with_src(tokens: Vec<Token>, src: &str) -> Self {
+        Self::new_inner(tokens, Some(src.to_string()))
+    }
+
+    fn new_inner(mut tokens: Vec<Token>, src: Option<String>) -> Self {
         if !matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Eof)) {
             tokens.push(Token {
                 kind: TokenKind::Eof,
@@ -51,7 +60,11 @@ impl Parser {
                 },
             });
         }
-        Self { tokens, pos: 0 }
+        Self {
+            tokens,
+            pos: 0,
+            src,
+        }
     }
 
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
@@ -129,18 +142,196 @@ impl Parser {
         }
         let exported = self.eat(&TokenKind::Export);
         match &self.peek().kind {
-            TokenKind::Function => Ok(Item::Function(self.parse_function(exported)?)),
+            TokenKind::Async => {
+                self.advance();
+                Ok(Item::Function(self.parse_function(exported, true)?))
+            }
+            TokenKind::Function => Ok(Item::Function(self.parse_function(exported, false)?)),
             TokenKind::Ref => {
                 let ref_tok = self.advance();
                 self.parse_type_or_union(exported, Some(ref_tok.span))
             }
             TokenKind::Type => self.parse_type_or_union(exported, None),
             TokenKind::Interface => Ok(Item::InterfaceDecl(self.parse_interface(exported)?)),
+            TokenKind::Extern => Ok(Item::ExternBlock(self.parse_extern(exported)?)),
             other => Err(ParseError {
                 message: format!("expected top-level declaration, found {:?}", other),
                 span: self.peek().span,
             }),
         }
+    }
+
+    fn parse_extern(&mut self, exported: bool) -> Result<ExternBlockDecl, ParseError> {
+        let kw = self.expect(&TokenKind::Extern, "`extern`")?;
+        let abi_tok = self.advance();
+        let abi = match abi_tok.kind {
+            TokenKind::StringLit(s) => s,
+            other => {
+                return Err(ParseError {
+                    message: format!(
+                        "expected ABI string literal (e.g. \"C\"), found {:?}",
+                        other
+                    ),
+                    span: abi_tok.span,
+                });
+            }
+        };
+        if abi != "C" {
+            return Err(ParseError {
+                message: format!("unsupported extern ABI `\"{abi}\"` (only `\"C\"` is supported)"),
+                span: abi_tok.span,
+            });
+        }
+
+        if self.check(&TokenKind::Function) {
+            let fn_decl = self.parse_extern_fn(exported)?;
+            let span = kw.span.merge(fn_decl.span);
+            return Ok(ExternBlockDecl {
+                abi,
+                header: None,
+                link: None,
+                functions: vec![fn_decl],
+                span,
+            });
+        }
+
+        self.expect(&TokenKind::LBrace, "`{` or `function`")?;
+        let mut header: Option<String> = None;
+        let mut link: Option<String> = None;
+        let mut functions = Vec::new();
+
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+            if self.check(&TokenKind::RBrace) || self.is_eof() {
+                break;
+            }
+            if self.check(&TokenKind::Export) || self.check(&TokenKind::Function) {
+                let fn_exported = self.eat(&TokenKind::Export) || exported;
+                functions.push(self.parse_extern_fn(fn_exported)?);
+            } else {
+                let (key, kspan) = self.expect_ident("extern metadata key (`header` or `link`)")?;
+                self.expect(&TokenKind::Colon, "`:`")?;
+                let val_tok = self.advance();
+                let val = match val_tok.kind {
+                    TokenKind::StringLit(s) => s,
+                    other => {
+                        return Err(ParseError {
+                            message: format!(
+                                "expected string literal for extern `{key}`, found {:?}",
+                                other
+                            ),
+                            span: val_tok.span,
+                        });
+                    }
+                };
+                match key.as_str() {
+                    "header" => {
+                        if header.is_some() {
+                            return Err(ParseError {
+                                message: "duplicate `header` in extern \"C\" block".to_string(),
+                                span: kspan,
+                            });
+                        }
+                        if val.is_empty()
+                            || val.contains("..")
+                            || val.chars().any(|c| {
+                                c.is_whitespace()
+                                    || c.is_control()
+                                    || matches!(c, '"' | '\'' | '<' | '>' | '\\')
+                            })
+                        {
+                            return Err(ParseError {
+                                message: format!("invalid C header path `{val}` in extern block"),
+                                span: val_tok.span,
+                            });
+                        }
+                        header = Some(val);
+                    }
+                    "link" => {
+                        if link.is_some() {
+                            return Err(ParseError {
+                                message: "duplicate `link` in extern \"C\" block".to_string(),
+                                span: kspan,
+                            });
+                        }
+                        if val.is_empty()
+                            || val.starts_with('-')
+                            || !val.chars().all(|c| {
+                                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')
+                            })
+                        {
+                            return Err(ParseError {
+                                message: format!(
+                                    "invalid link library name `{val}` in extern block"
+                                ),
+                                span: val_tok.span,
+                            });
+                        }
+                        link = Some(val);
+                    }
+                    other => {
+                        return Err(ParseError {
+                            message: format!(
+                                "unknown extern \"C\" metadata key `{other}` (expected `header` or `link`)"
+                            ),
+                            span: kspan,
+                        });
+                    }
+                }
+            }
+            while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok(ExternBlockDecl {
+            abi,
+            header,
+            link,
+            functions,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    fn parse_extern_fn(&mut self, exported: bool) -> Result<ExternFnDecl, ParseError> {
+        let kw = self.expect(&TokenKind::Function, "`function`")?;
+        let (name, _) = self.expect_ident("extern function name")?;
+        self.expect(&TokenKind::LParen, "`(`")?;
+        let mut params = Vec::new();
+        while !self.check(&TokenKind::RParen) && !self.is_eof() {
+            let (pname, pspan) = self.expect_ident("parameter name")?;
+            self.expect(&TokenKind::Colon, "`:`")?;
+            let ty = self.parse_type()?;
+            let span = pspan.merge(ty.span);
+            params.push(Param {
+                name: pname,
+                ty,
+                span,
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let rparen = self.expect(&TokenKind::RParen, "`)`")?;
+        let return_type = if self.eat(&TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        if self.check(&TokenKind::LBrace) {
+            return Err(ParseError {
+                message: "extern \"C\" function declaration cannot have a body".to_string(),
+                span: self.peek().span,
+            });
+        }
+        let end = return_type.as_ref().map(|t| t.span).unwrap_or(rparen.span);
+        let semi_end = self.eat_optional_semicolon().unwrap_or(end);
+        Ok(ExternFnDecl {
+            exported,
+            name,
+            params,
+            return_type,
+            span: kw.span.merge(semi_end),
+        })
     }
 
     fn parse_test(&mut self) -> Result<TestDecl, ParseError> {
@@ -519,7 +710,11 @@ impl Parser {
         })
     }
 
-    fn parse_function(&mut self, exported: bool) -> Result<FunctionDecl, ParseError> {
+    fn parse_function(
+        &mut self,
+        exported: bool,
+        is_async: bool,
+    ) -> Result<FunctionDecl, ParseError> {
         let fn_tok = self.expect(&TokenKind::Function, "`function`")?;
 
         // Check for extension method syntax: `function Type.method(self, ...)`
@@ -600,6 +795,7 @@ impl Parser {
 
         Ok(FunctionDecl {
             exported,
+            is_async,
             receiver,
             name,
             type_params,
@@ -769,6 +965,10 @@ impl Parser {
                 kind: TypeKind::Void,
                 span: tok.span,
             },
+            TokenKind::Ptr => TypeExpr {
+                kind: TypeKind::Ptr,
+                span: tok.span,
+            },
             TokenKind::ErrorType => TypeExpr {
                 kind: TypeKind::Error,
                 span: tok.span,
@@ -784,7 +984,18 @@ impl Parser {
                     span: tok.span.merge(end_tok.span),
                 }
             }
-            TokenKind::Ident(name) if name != "Map" && self.check(&TokenKind::Lt) => {
+            TokenKind::Ident(name) if name == "Promise" && self.check(&TokenKind::Lt) => {
+                self.advance(); // consume `<`
+                let inner_ty = self.parse_type()?;
+                let end_tok = self.expect(&TokenKind::Gt, "`>`")?;
+                TypeExpr {
+                    kind: TypeKind::Promise(Box::new(inner_ty)),
+                    span: tok.span.merge(end_tok.span),
+                }
+            }
+            TokenKind::Ident(name)
+                if name != "Map" && name != "Promise" && self.check(&TokenKind::Lt) =>
+            {
                 self.advance(); // consume `<`
                 let mut type_args = Vec::new();
                 loop {
@@ -1118,61 +1329,154 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "`{`")?;
 
         let mut arms = Vec::new();
+        let mut saw_default = false;
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
             if self.check(&TokenKind::RBrace) || self.is_eof() {
                 break;
             }
-            let case_tok = self.expect(&TokenKind::Case, "`case`")?;
-            self.expect(&TokenKind::LBrace, "`{`")?;
+            if saw_default {
+                let err_span = self.peek().span;
+                return Err(ParseError {
+                    message: "`default` arm must be the last arm in a `switch` expression"
+                        .to_string(),
+                    span: err_span,
+                });
+            }
 
-            let mut tag: Option<(String, TagValue)> = None;
-            let mut bindings = Vec::new();
-
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            if self.check(&TokenKind::Default) {
+                let def_tok = self.advance();
+                self.expect(&TokenKind::Arrow, "`=>`")?;
+                let body = self.parse_expr(0)?;
+                let arm_span = def_tok.span.merge(body.span);
+                arms.push(SwitchArm {
+                    pattern: SwitchPattern::Default,
+                    body,
+                    span: arm_span,
+                });
+                saw_default = true;
                 while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
-                if self.check(&TokenKind::RBrace) || self.is_eof() {
-                    break;
+                continue;
+            }
+
+            let case_tok = self.expect(&TokenKind::Case, "`case` or `default`")?;
+            let pattern = match &self.peek().kind {
+                TokenKind::LBrace => {
+                    self.advance();
+                    let mut tag: Option<(String, TagValue)> = None;
+                    let mut bindings = Vec::new();
+
+                    while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                        while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+                        if self.check(&TokenKind::RBrace) || self.is_eof() {
+                            break;
+                        }
+                        let (field_name, f_start) = self.expect_ident("pattern field")?;
+                        if self.eat(&TokenKind::Colon) {
+                            let tv = match self.advance().kind {
+                                TokenKind::True => TagValue::Bool(true),
+                                TokenKind::False => TagValue::Bool(false),
+                                TokenKind::StringLit(s) => TagValue::String(s),
+                                other => {
+                                    return Err(ParseError {
+                                        message: format!(
+                                            "expected literal tag (`true`, `false`, or string), found {:?}",
+                                            other
+                                        ),
+                                        span: f_start,
+                                    });
+                                }
+                            };
+                            tag = Some((field_name, tv));
+                        } else {
+                            bindings.push(field_name);
+                        }
+                        while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
+                    }
+
+                    self.expect(&TokenKind::RBrace, "`}`")?;
+                    let Some((tag_field, tag_value)) = tag else {
+                        return Err(ParseError {
+                            message:
+                                "switch case pattern must include a literal tag field (e.g. `ok: true`)"
+                                    .to_string(),
+                            span: case_tok.span,
+                        });
+                    };
+                    SwitchPattern::Variant {
+                        tag_field,
+                        tag_value,
+                        bindings,
+                    }
                 }
-                let (field_name, f_start) = self.expect_ident("pattern field")?;
-                if self.eat(&TokenKind::Colon) {
-                    let tv = match self.advance().kind {
-                        TokenKind::True => TagValue::Bool(true),
-                        TokenKind::False => TagValue::Bool(false),
-                        TokenKind::StringLit(s) => TagValue::String(s),
+                TokenKind::IntLit(_) => {
+                    let TokenKind::IntLit(v) = self.advance().kind else {
+                        unreachable!()
+                    };
+                    SwitchPattern::Int(v)
+                }
+                TokenKind::IntLitLarge(_) => {
+                    let tok = self.advance();
+                    return Err(ParseError {
+                        message: "integer literal exceeds 64-bit signed range".to_string(),
+                        span: tok.span,
+                    });
+                }
+                TokenKind::Minus => {
+                    let minus_tok = self.advance();
+                    match self.advance() {
+                        Token {
+                            kind: TokenKind::IntLit(v),
+                            ..
+                        } => {
+                            let neg = if v == 0 { 0 } else { -v };
+                            SwitchPattern::Int(neg)
+                        }
+                        Token {
+                            kind: TokenKind::IntLitLarge(s),
+                            ..
+                        } if s == "9223372036854775808" => SwitchPattern::Int(i64::MIN),
                         other => {
                             return Err(ParseError {
                                 message: format!(
-                                    "expected literal tag (`true`, `false`, or string), found {:?}",
-                                    other
+                                    "expected integer literal after `-` in switch case, found {:?}",
+                                    other.kind
                                 ),
-                                span: f_start,
+                                span: minus_tok.span.merge(other.span),
                             });
                         }
-                    };
-                    tag = Some((field_name, tv));
-                } else {
-                    bindings.push(field_name);
+                    }
                 }
-                while self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma) {}
-            }
-
-            self.expect(&TokenKind::RBrace, "`}`")?;
-            let Some((tag_field, tag_value)) = tag else {
-                return Err(ParseError {
-                    message:
-                        "switch case pattern must include a literal tag field (e.g. `ok: true`)"
-                            .to_string(),
-                    span: case_tok.span,
-                });
+                TokenKind::StringLit(_) => {
+                    let TokenKind::StringLit(s) = self.advance().kind else {
+                        unreachable!()
+                    };
+                    SwitchPattern::String(s)
+                }
+                TokenKind::True => {
+                    self.advance();
+                    SwitchPattern::Bool(true)
+                }
+                TokenKind::False => {
+                    self.advance();
+                    SwitchPattern::Bool(false)
+                }
+                other => {
+                    return Err(ParseError {
+                        message: format!(
+                            "expected switch pattern (`{{ ... }}`, int, string, or bool literal), found {:?}",
+                            other
+                        ),
+                        span: self.peek().span,
+                    });
+                }
             };
+
             self.expect(&TokenKind::Arrow, "`=>`")?;
             let body = self.parse_expr(0)?;
             let arm_span = case_tok.span.merge(body.span);
             arms.push(SwitchArm {
-                tag_field,
-                tag_value,
-                bindings,
+                pattern,
                 body,
                 span: arm_span,
             });
@@ -1313,6 +1617,10 @@ impl Parser {
                 kind: ExprKind::Int(v),
                 span: tok.span,
             }),
+            TokenKind::IntLitLarge(_) => Err(ParseError {
+                message: "integer literal exceeds 64-bit signed range".to_string(),
+                span: tok.span,
+            }),
             TokenKind::FloatLit(v) => Ok(Expr {
                 kind: ExprKind::Float(v),
                 span: tok.span,
@@ -1328,7 +1636,74 @@ impl Parser {
                 }
                 loop {
                     let expr = self.parse_expr(0)?;
-                    parts.push(TemplatePart::Expr(expr));
+                    let format = if self.check(&TokenKind::Colon) {
+                        let colon_tok = self.advance();
+                        let spec_start = colon_tok.span.end;
+                        while !matches!(
+                            self.peek().kind,
+                            TokenKind::TemplateMiddle(_)
+                                | TokenKind::TemplateEnd(_)
+                                | TokenKind::Eof
+                        ) {
+                            let spec_tok = self.advance();
+                            if !matches!(
+                                spec_tok.kind,
+                                TokenKind::Dot
+                                    | TokenKind::IntLit(_)
+                                    | TokenKind::FloatLit(_)
+                                    | TokenKind::Ident(_)
+                            ) {
+                                return Err(ParseError {
+                                    message: format!(
+                                        "invalid token {:?} in template format specifier",
+                                        spec_tok.kind
+                                    ),
+                                    span: spec_tok.span,
+                                });
+                            }
+                        }
+                        let close_tok = self.peek();
+                        if matches!(close_tok.kind, TokenKind::Eof) {
+                            return Err(ParseError {
+                                message: "unterminated template format specifier".to_string(),
+                                span: colon_tok.span,
+                            });
+                        }
+                        let spec_end = close_tok.span.start;
+                        let raw_spec = if let Some(src) = &self.src {
+                            src.get(spec_start..spec_end).unwrap_or("").to_string()
+                        } else {
+                            return Err(ParseError {
+                                message:
+                                    "format specifiers require source text in Parser::new_with_src"
+                                        .to_string(),
+                                span: colon_tok.span,
+                            });
+                        };
+                        if raw_spec.is_empty() {
+                            return Err(ParseError {
+                                message: "empty format specifier after `:`".to_string(),
+                                span: colon_tok.span,
+                            });
+                        }
+                        if raw_spec.chars().any(|c| c.is_whitespace()) {
+                            return Err(ParseError {
+                                message: format!(
+                                    "whitespace is not allowed in format specifier `{raw_spec}`"
+                                ),
+                                span: Span {
+                                    line: colon_tok.span.line,
+                                    col: colon_tok.span.col,
+                                    start: spec_start,
+                                    end: spec_end,
+                                },
+                            });
+                        }
+                        Some(raw_spec)
+                    } else {
+                        None
+                    };
+                    parts.push(TemplatePart::Expr { expr, format });
                     let next = self.advance();
                     match next.kind {
                         TokenKind::TemplateMiddle(mid) => {
@@ -1392,7 +1767,26 @@ impl Parser {
                 kind: ExprKind::Ident("Error".to_string()),
                 span: tok.span,
             }),
+            TokenKind::Await => {
+                let expr = self.parse_expr(13)?;
+                let span = tok.span.merge(expr.span);
+                Ok(Expr {
+                    kind: ExprKind::Await {
+                        expr: Box::new(expr),
+                    },
+                    span,
+                })
+            }
             TokenKind::Minus => {
+                if let TokenKind::IntLitLarge(s) = &self.peek().kind
+                    && s == "9223372036854775808"
+                {
+                    let lit_tok = self.advance();
+                    return Ok(Expr {
+                        kind: ExprKind::Int(i64::MIN),
+                        span: tok.span.merge(lit_tok.span),
+                    });
+                }
                 let expr = self.parse_expr(13)?;
                 let span = tok.span.merge(expr.span);
                 Ok(Expr {
@@ -1661,7 +2055,7 @@ function greeting(name: string): string {
         assert_eq!(parts.len(), 3);
         assert!(matches!(&parts[0], TemplatePart::Literal(s) if s == "Hello, "));
         assert!(
-            matches!(&parts[1], TemplatePart::Expr(e) if matches!(&e.kind, ExprKind::Ident(n) if n == "name"))
+            matches!(&parts[1], TemplatePart::Expr { expr: e, format: None } if matches!(&e.kind, ExprKind::Ident(n) if n == "name"))
         );
         assert!(matches!(&parts[2], TemplatePart::Literal(s) if s == "!"));
     }
@@ -1807,8 +2201,166 @@ function handle(res: ApiResult): string {
             panic!("expected Switch expr");
         };
         assert_eq!(arms.len(), 2);
-        assert_eq!(arms[0].bindings, vec!["value".to_string()]);
-        assert_eq!(arms[1].bindings, vec!["error".to_string()]);
+        assert!(matches!(
+            &arms[0].pattern,
+            SwitchPattern::Variant { bindings, .. } if bindings == &vec!["value".to_string()]
+        ));
+        assert!(matches!(
+            &arms[1].pattern,
+            SwitchPattern::Variant { bindings, .. } if bindings == &vec!["error".to_string()]
+        ));
+    }
+
+    #[test]
+    fn parses_format_specifiers_preserving_leading_zeros() {
+        let src = r#"
+function main(): void {
+  const s = `pi=${pi:.2f} id=${n:04d} hex=${n:x} bin=${n:08b}`
+}
+"#;
+        let program = parse(src).expect("should parse format specifiers");
+        let Item::Function(f) = &program.items[0] else {
+            panic!("expected Function");
+        };
+        let Stmt::VarDecl { value, .. } = &f.body.stmts[0] else {
+            panic!("expected VarDecl");
+        };
+        let ExprKind::Template(parts) = &value.kind else {
+            panic!("expected Template");
+        };
+        let specs: Vec<Option<&str>> = parts
+            .iter()
+            .filter_map(|p| match p {
+                TemplatePart::Expr { format, .. } => Some(format.as_deref()),
+                TemplatePart::Literal(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            specs,
+            vec![Some(".2f"), Some("04d"), Some("x"), Some("08b")]
+        );
+
+        // Nested template with format spec
+        assert!(parse("function f(n: int): string { return `${`id=${n:04d}`}` }").is_ok());
+
+        // Whitespace and empty specs are rejected
+        assert!(parse("function f(n: int): string { return `${n: 04d}` }").is_err());
+        assert!(parse("function f(n: int): string { return `${n:04d }` }").is_err());
+        assert!(parse("function f(n: int): string { return `${n:}` }").is_err());
+    }
+
+    #[test]
+    fn parses_primitive_switch_i64_min_and_default_last() {
+        let src = r#"
+function classify(code: int): string {
+  return switch (code) {
+    case 200 => "ok"
+    case -1 => "err"
+    case -0 => "zero"
+    case -9223372036854775808 => "min"
+    default => "other"
+  }
+}
+"#;
+        let program = parse(src).expect("should parse primitive switch");
+        let Item::Function(f) = &program.items[0] else {
+            panic!("expected Function");
+        };
+        let Stmt::Return {
+            value: Some(expr), ..
+        } = &f.body.stmts[0]
+        else {
+            panic!("expected return");
+        };
+        let ExprKind::Switch { arms, .. } = &expr.kind else {
+            panic!("expected Switch");
+        };
+        assert_eq!(arms.len(), 5);
+        assert_eq!(arms[0].pattern, SwitchPattern::Int(200));
+        assert_eq!(arms[1].pattern, SwitchPattern::Int(-1));
+        assert_eq!(arms[2].pattern, SwitchPattern::Int(0));
+        assert_eq!(arms[3].pattern, SwitchPattern::Int(i64::MIN));
+        assert_eq!(arms[4].pattern, SwitchPattern::Default);
+
+        // `case` after `default` is rejected
+        let bad = r#"
+function f(x: int): int {
+  return switch (x) {
+    default => 0
+    case 1 => 1
+  }
+}
+"#;
+        assert!(parse(bad).is_err());
+    }
+
+    #[test]
+    fn parses_extern_c_single_and_block_with_ptr() {
+        let single = parse("extern \"C\" function my_free(p: ptr?): void").unwrap();
+        let Item::ExternBlock(eb) = &single.items[0] else {
+            panic!("expected ExternBlock");
+        };
+        assert_eq!(eb.abi, "C");
+        assert!(eb.header.is_none());
+        assert!(eb.link.is_none());
+        assert_eq!(eb.functions.len(), 1);
+        assert_eq!(eb.functions[0].name, "my_free");
+        assert!(matches!(
+            &eb.functions[0].params[0].ty.kind,
+            TypeKind::Nullable(inner) if inner.kind == TypeKind::Ptr
+        ));
+
+        let block = parse(
+            r#"
+extern "C" {
+  header: "math.h"
+  link: "m"
+  function sqrt(x: float): float
+  function hypot(x: float, y: float): float
+}
+"#,
+        )
+        .unwrap();
+        let Item::ExternBlock(eb2) = &block.items[0] else {
+            panic!("expected ExternBlock");
+        };
+        assert_eq!(eb2.header.as_deref(), Some("math.h"));
+        assert_eq!(eb2.link.as_deref(), Some("m"));
+        assert_eq!(eb2.functions.len(), 2);
+
+        // Reject invalid ABI, body, and link injection
+        assert!(parse("extern \"JS\" function foo(): void").is_err());
+        assert!(parse("extern \"C\" function foo(): void {}").is_err());
+        assert!(parse("extern \"C\" { link: \"-Wl,--evil\", function foo(): void }").is_err());
+        assert!(parse("extern \"C\" { link: \"m; rm -rf\", function foo(): void }").is_err());
+        assert!(parse("extern \"C\" { header: \"../secret.h\", function foo(): void }").is_err());
+    }
+
+    #[test]
+    fn parses_async_await_and_promise_type() {
+        let src = r#"
+export async function fetchNum(): Promise<int> {
+  return 42
+}
+async function main(): Promise<void> {
+  const x = await fetchNum()
+  println(x)
+}
+"#;
+        let program = parse(src).expect("should parse async/await");
+        let Item::Function(f0) = &program.items[0] else {
+            panic!("expected Function");
+        };
+        assert!(f0.exported);
+        assert!(f0.is_async);
+        assert!(matches!(
+            f0.return_type.as_ref().unwrap().kind,
+            TypeKind::Promise(_)
+        ));
+        let Item::Function(f1) = &program.items[1] else {
+            panic!("expected Function");
+        };
+        assert!(f1.is_async);
     }
 
     #[test]

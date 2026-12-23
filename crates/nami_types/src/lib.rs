@@ -18,8 +18,135 @@ use std::fmt;
 use nami_lexer::Span;
 use nami_parser::ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, Item, Program, Stmt,
-    TagValue, TemplatePart, TypeExpr, TypeKind, UnaryOp,
+    SwitchPattern, TagValue, TemplatePart, TypeExpr, TypeKind, UnaryOp,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatKind {
+    FixedFloat {
+        width: Option<usize>,
+        precision: usize,
+        zero_pad: bool,
+    },
+    IntDec {
+        width: Option<usize>,
+        zero_pad: bool,
+    },
+    IntHex {
+        upper: bool,
+        width: Option<usize>,
+        zero_pad: bool,
+    },
+    IntOct {
+        width: Option<usize>,
+        zero_pad: bool,
+    },
+    IntBin {
+        width: Option<usize>,
+        zero_pad: bool,
+    },
+}
+
+/// Parses and validates a template string format specifier (without leading `:`).
+/// Rejects whitespace, signs, alignment flags, empty precision, zero width,
+/// and widths/precisions above 64.
+pub fn parse_format_spec(spec: &str) -> Result<FormatKind, String> {
+    if spec.is_empty() {
+        return Err("empty format specifier".to_string());
+    }
+    if spec.chars().any(|c| c.is_whitespace()) {
+        return Err(format!(
+            "whitespace is not allowed in format specifier `{spec}`"
+        ));
+    }
+    let bytes = spec.as_bytes();
+    let ty_ch = *bytes.last().unwrap() as char;
+    let body = &spec[..spec.len() - 1];
+
+    if ty_ch == 'f' {
+        let mut zero_pad = false;
+        let (width_str, prec_str) = if let Some((w, p)) = body.split_once('.') {
+            (w, p)
+        } else {
+            return Err(format!(
+                "float format specifier `{spec}` must include precision (e.g. `.2f` or `08.2f`)"
+            ));
+        };
+        if prec_str.is_empty() || !prec_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "invalid precision in format specifier `{spec}` (expected digits before `f`)"
+            ));
+        }
+        let precision: usize = prec_str
+            .parse()
+            .map_err(|_| format!("precision out of range in `{spec}`"))?;
+        if precision > 64 {
+            return Err(format!(
+                "precision `{precision}` exceeds maximum of 64 in `{spec}`"
+            ));
+        }
+        let width = if width_str.is_empty() {
+            None
+        } else {
+            if !width_str.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("invalid width in format specifier `{spec}`"));
+            }
+            if width_str.starts_with('0') {
+                zero_pad = true;
+            }
+            let w: usize = width_str
+                .parse()
+                .map_err(|_| format!("width out of range in `{spec}`"))?;
+            if w == 0 || w > 64 {
+                return Err(format!("width `{w}` must be between 1 and 64 in `{spec}`"));
+            }
+            Some(w)
+        };
+        return Ok(FormatKind::FixedFloat {
+            width,
+            precision,
+            zero_pad,
+        });
+    }
+
+    if matches!(ty_ch, 'd' | 'x' | 'X' | 'o' | 'b') {
+        let (width, zero_pad) = if body.is_empty() {
+            (None, false)
+        } else {
+            if !body.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("invalid integer format specifier `{spec}`"));
+            }
+            let zp = body.starts_with('0');
+            let w: usize = body
+                .parse()
+                .map_err(|_| format!("width out of range in `{spec}`"))?;
+            if w == 0 || w > 64 {
+                return Err(format!("width `{w}` must be between 1 and 64 in `{spec}`"));
+            }
+            (Some(w), zp)
+        };
+        return Ok(match ty_ch {
+            'd' => FormatKind::IntDec { width, zero_pad },
+            'x' => FormatKind::IntHex {
+                upper: false,
+                width,
+                zero_pad,
+            },
+            'X' => FormatKind::IntHex {
+                upper: true,
+                width,
+                zero_pad,
+            },
+            'o' => FormatKind::IntOct { width, zero_pad },
+            'b' => FormatKind::IntBin { width, zero_pad },
+            _ => unreachable!(),
+        });
+    }
+
+    Err(format!(
+        "unsupported format specifier `{spec}` (supported: `f`, `d`, `x`, `X`, `o`, `b`)"
+    ))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
@@ -31,6 +158,7 @@ pub enum Type {
     Bool,
     String,
     Void,
+    Ptr,
     Error,
     Null,
     Named(String),
@@ -38,6 +166,7 @@ pub enum Type {
     Weak(Box<Type>),
     Array(Box<Type>),
     Map(Box<Type>, Box<Type>),
+    Promise(Box<Type>),
     Tuple(Vec<Type>),
     Fn(Vec<Type>, Box<Type>),
     /// Used internally for builtins like `println` that accept any single value.
@@ -56,6 +185,7 @@ impl fmt::Display for Type {
             Type::Bool => write!(f, "bool"),
             Type::String => write!(f, "string"),
             Type::Void => write!(f, "void"),
+            Type::Ptr => write!(f, "ptr"),
             Type::Error => write!(f, "Error"),
             Type::Null => write!(f, "null"),
             Type::Named(name) => write!(f, "{name}"),
@@ -63,6 +193,7 @@ impl fmt::Display for Type {
             Type::Weak(inner) => write!(f, "weak {inner}?"),
             Type::Array(inner) => write!(f, "{inner}[]"),
             Type::Map(k, v) => write!(f, "Map<{k}, {v}>"),
+            Type::Promise(inner) => write!(f, "Promise<{inner}>"),
             Type::Tuple(elems) => {
                 let parts: Vec<String> = elems.iter().map(ToString::to_string).collect();
                 write!(f, "[{}]", parts.join(", "))
@@ -179,6 +310,7 @@ pub struct TypeChecker {
     methods: HashMap<(String, String), MethodSig>,
     scopes: Vec<Scope>,
     current_return: Type,
+    in_async: bool,
     loop_depth: usize,
     current_item: Option<usize>,
     pub errors: Vec<TypeError>,
@@ -329,6 +461,23 @@ impl TypeChecker {
                 return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
             },
         );
+        functions.insert(
+            "sleepAsync".to_string(),
+            FnSig {
+                params: vec![Type::Int],
+                return_type: Type::Promise(Box::new(Type::Void)),
+            },
+        );
+        functions.insert(
+            "readFileAsync".to_string(),
+            FnSig {
+                params: vec![Type::String],
+                return_type: Type::Promise(Box::new(Type::Tuple(vec![
+                    Type::String,
+                    Type::Nullable(Box::new(Type::Error)),
+                ]))),
+            },
+        );
 
         let mut structs = HashMap::new();
         structs.insert(
@@ -376,6 +525,7 @@ impl TypeChecker {
             methods,
             scopes: Vec::new(),
             current_return: Type::Void,
+            in_async: false,
             loop_depth: 0,
             current_item: None,
             errors: Vec::new(),
@@ -510,9 +660,84 @@ impl TypeChecker {
             }
         }
 
-        // Pass 1b: register all top-level functions and extension methods
+        // Pass 1b: register all top-level functions, extern "C" functions, and extension methods
         for (idx, item) in program.items.iter().enumerate() {
             self.current_item = Some(idx);
+            if let Item::ExternBlock(eb) = item {
+                for ext in &eb.functions {
+                    let params: Vec<Type> =
+                        ext.params.iter().map(|p| resolve_type(&p.ty)).collect();
+                    for (p, pty) in ext.params.iter().zip(params.iter()) {
+                        let valid_param = matches!(
+                            pty,
+                            Type::Int
+                                | Type::I32
+                                | Type::U8
+                                | Type::Float
+                                | Type::F32
+                                | Type::Bool
+                                | Type::String
+                                | Type::Ptr
+                        ) || matches!(pty, Type::Nullable(inner) if **inner == Type::Ptr);
+                        if !valid_param {
+                            self.error(
+                                format!(
+                                    "extern \"C\" parameter `{}` has unsupported type `{pty}`",
+                                    p.name
+                                ),
+                                p.ty.span,
+                            );
+                        }
+                    }
+                    let return_type = ext
+                        .return_type
+                        .as_ref()
+                        .map(resolve_type)
+                        .unwrap_or(Type::Void);
+                    let valid_ret = matches!(
+                        &return_type,
+                        Type::Void
+                            | Type::Int
+                            | Type::I32
+                            | Type::U8
+                            | Type::Float
+                            | Type::F32
+                            | Type::Bool
+                            | Type::String
+                            | Type::Ptr
+                    ) || matches!(
+                        &return_type,
+                        Type::Nullable(inner) if matches!(**inner, Type::Ptr | Type::String)
+                    );
+                    if !valid_ret {
+                        self.error(
+                            format!(
+                                "extern \"C\" function `{}` has unsupported return type `{return_type}`",
+                                ext.name
+                            ),
+                            ext.return_type
+                                .as_ref()
+                                .map(|t| t.span)
+                                .unwrap_or(ext.span),
+                        );
+                    }
+                    if self.functions.contains_key(&ext.name) {
+                        self.error(
+                            format!("duplicate function declaration `{}`", ext.name),
+                            ext.span,
+                        );
+                    } else {
+                        self.functions.insert(
+                            ext.name.clone(),
+                            FnSig {
+                                params,
+                                return_type,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
             let Item::Function(func) = item else {
                 continue;
             };
@@ -637,7 +862,30 @@ impl TypeChecker {
             (sig.params, sig.return_type, false)
         };
 
-        self.current_return = return_type;
+        let effective_return = if func.is_async {
+            match return_type {
+                Type::Promise(inner) => *inner,
+                other => {
+                    self.error(
+                        format!(
+                            "async function `{}` must declare return type `Promise<T>`, found `{other}`",
+                            func.name
+                        ),
+                        func.return_type
+                            .as_ref()
+                            .map(|t| t.span)
+                            .unwrap_or(func.span),
+                    );
+                    Type::Unknown
+                }
+            }
+        } else {
+            return_type
+        };
+
+        let prev_in_async = self.in_async;
+        self.in_async = func.is_async;
+        self.current_return = effective_return;
         self.push_scope();
 
         for (idx, (param, ty)) in func.params.iter().zip(param_types).enumerate() {
@@ -656,7 +904,10 @@ impl TypeChecker {
         }
 
         let always_returns = self.check_block(&func.body);
-        if self.current_return != Type::Void && !always_returns {
+        if self.current_return != Type::Void
+            && self.current_return != Type::Unknown
+            && !always_returns
+        {
             let display_name = if let Some(recv) = &func.receiver {
                 format!("{}.{}", type_key(&resolve_type(recv)), func.name)
             } else {
@@ -672,5 +923,6 @@ impl TypeChecker {
         }
 
         self.pop_scope();
+        self.in_async = prev_in_async;
     }
 }

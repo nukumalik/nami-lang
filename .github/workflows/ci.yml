@@ -33,7 +33,7 @@ jobs:
             tmp_c=$(mktemp /tmp/nami_ci_XXXXXX.c)
             tmp_bin=$(mktemp /tmp/nami_ci_XXXXXX)
             cargo run -q -p nami_cli -- emit-c "$f" > "$tmp_c"
-            cc -O1 -g -std=c11 -DNAMI_ARC_DEBUG -fsanitize=address,undefined -fno-omit-frame-pointer "$tmp_c" -o "$tmp_bin"
+            cc -O1 -g -std=c11 -DNAMI_ARC_DEBUG -fsanitize=address,undefined -fno-omit-frame-pointer "$tmp_c" -o "$tmp_bin" -lm -lpthread
             err_out=$(mktemp /tmp/nami_ci_err_XXXXXX)
             "$tmp_bin" > /dev/null 2> "$err_out"
             cat "$err_out"

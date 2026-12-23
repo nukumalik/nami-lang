@@ -12,7 +12,7 @@ mod fmt;
 mod lsp;
 
 use diagnostics::format_diagnostic;
-use nami_codegen_c::{emit_c, emit_c_tests};
+use nami_codegen_c::{collect_link_libs, emit_c, emit_c_tests, program_uses_async};
 use nami_lexer::Lexer;
 use nami_parser::ast::{Item, Program};
 use nami_parser::parse;
@@ -74,36 +74,70 @@ fn main() {
             println!("OK: {} passed type check", path.display());
         }
         "emit-c" => {
-            let c_code = compile_to_c(path);
+            let (c_code, _) = compile_to_c(path);
             print!("{}", c_code);
         }
         "build" => {
-            let out_path = if rest_args.len() >= 2 && rest_args[0] == "-o" {
-                PathBuf::from(&rest_args[1])
-            } else {
+            let mut out_path: Option<PathBuf> = None;
+            let mut extra_cc_flags: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < rest_args.len() {
+                match rest_args[i].as_str() {
+                    "-o" if i + 1 < rest_args.len() => {
+                        out_path = Some(PathBuf::from(&rest_args[i + 1]));
+                        i += 2;
+                    }
+                    "-I" if i + 1 < rest_args.len() => {
+                        extra_cc_flags.push(format!("-I{}", rest_args[i + 1]));
+                        i += 2;
+                    }
+                    "-L" if i + 1 < rest_args.len() => {
+                        extra_cc_flags.push(format!("-L{}", rest_args[i + 1]));
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            let out_path = out_path.unwrap_or_else(|| {
                 let stem = path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("nami_out");
                 PathBuf::from(stem)
-            };
-            let c_code = compile_to_c(path);
-            build_native(&c_code, &out_path);
+            });
+            let (c_code, libs) = compile_to_c(path);
+            build_native(&c_code, &out_path, &libs, &extra_cc_flags);
             println!("Built native binary: {}", out_path.display());
         }
         "run" => {
-            let c_code = compile_to_c(path);
+            let (c_code, libs) = compile_to_c(path);
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("nami_out");
             let tmp_bin = reserve_temp_path(&format!("nami_run_{stem}"), "");
-            build_native(&c_code, &tmp_bin);
-            let pass_args: &[String] = if let Some(pos) = rest_args.iter().position(|a| a == "--") {
-                &rest_args[pos + 1..]
-            } else {
-                rest_args
-            };
+            let (flag_args, pass_args): (&[String], &[String]) =
+                if let Some(pos) = rest_args.iter().position(|a| a == "--") {
+                    (&rest_args[..pos], &rest_args[pos + 1..])
+                } else {
+                    (&[], rest_args)
+                };
+            let mut extra_cc_flags: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < flag_args.len() {
+                match flag_args[i].as_str() {
+                    "-I" if i + 1 < flag_args.len() => {
+                        extra_cc_flags.push(format!("-I{}", flag_args[i + 1]));
+                        i += 2;
+                    }
+                    "-L" if i + 1 < flag_args.len() => {
+                        extra_cc_flags.push(format!("-L{}", flag_args[i + 1]));
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            build_native(&c_code, &tmp_bin, &libs, &extra_cc_flags);
             let status = match Command::new(&tmp_bin).args(pass_args).status() {
                 Ok(s) => s,
                 Err(err) => {
@@ -157,8 +191,12 @@ fn main() {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("nami_test");
+                let mut libs = collect_link_libs(&program);
+                if program_uses_async(&program) && cfg!(unix) {
+                    libs.push("pthread".to_string());
+                }
                 let tmp_bin = reserve_temp_path(&format!("nami_test_{stem}"), "");
-                build_native(&c_code, &tmp_bin);
+                build_native(&c_code, &tmp_bin, &libs, &[]);
                 let status = Command::new(&tmp_bin).status();
                 let _ = fs::remove_file(&tmp_bin);
                 match status {
@@ -489,10 +527,14 @@ fn load_and_check(path: &Path) -> Program {
     program
 }
 
-fn compile_to_c(path: &Path) -> String {
+fn compile_to_c(path: &Path) -> (String, Vec<String>) {
     let program = load_and_check(path);
+    let mut libs = collect_link_libs(&program);
+    if program_uses_async(&program) && cfg!(unix) {
+        libs.push("pthread".to_string());
+    }
     match emit_c(&program) {
-        Ok(c) => c,
+        Ok(c) => (c, libs),
         Err(err) => {
             eprintln!("{}", err);
             process::exit(1);
@@ -528,7 +570,7 @@ fn reserve_temp_path(prefix: &str, ext: &str) -> PathBuf {
     process::exit(1);
 }
 
-fn build_native(c_code: &str, out_path: &Path) {
+fn build_native(c_code: &str, out_path: &Path, link_libs: &[String], extra_flags: &[String]) {
     let tmp_c = reserve_temp_path("nami_build", ".c");
     match OpenOptions::new().write(true).truncate(true).open(&tmp_c) {
         Ok(mut f) => {
@@ -545,11 +587,17 @@ fn build_native(c_code: &str, out_path: &Path) {
         }
     }
 
-    let status = Command::new("cc")
-        .args(["-O2", "-std=c11", "-o"])
+    let mut cmd = Command::new("cc");
+    cmd.args(["-O2", "-std=c11", "-o"])
         .arg(out_path)
-        .arg(&tmp_c)
-        .status();
+        .arg(&tmp_c);
+    for flag in extra_flags {
+        cmd.arg(flag);
+    }
+    for lib in link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+    let status = cmd.status();
 
     let _ = fs::remove_file(&tmp_c);
 

@@ -233,6 +233,10 @@ impl CGenerator {
         }
 
         if self.in_main {
+            if self.uses_async {
+                self.write_indent();
+                writeln!(self.out, "nami_async_shutdown();").unwrap();
+            }
             writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
             self.write_indent();
             writeln!(
@@ -256,7 +260,40 @@ impl CGenerator {
 
     pub(super) fn emit_block_stmts(&mut self, block: &Block) -> Result<bool, CodegenError> {
         let mut always_returns = false;
-        for stmt in &block.stmts {
+        for (idx, stmt) in block.stmts.iter().enumerate() {
+            // Conservative last-use move elision: when `const b = a` moves an owned
+            // variable from the current top scope and `a` is never referenced again in
+            // the remaining statements (and we are not inside a loop), transfer ownership
+            // directly without emitting a redundant `retain` + `release` pair.
+            if self.loop_arc_markers.is_empty()
+                && let Stmt::VarDecl {
+                    mutable: false,
+                    pattern: BindingPattern::Ident(new_name),
+                    ty,
+                    value,
+                    ..
+                } = stmt
+                && let ExprKind::Ident(src_name) = &value.kind
+                && new_name != src_name
+                && self.is_owned_in_top_scope(src_name)
+                && !stmt_list_refs_ident(&block.stmts[idx + 1..], src_name)
+            {
+                let inferred = self.infer_expr(value);
+                let final_ty = ty.as_ref().map(resolve_type).unwrap_or(inferred.clone());
+                if final_ty == inferred && self.type_has_heap(&final_ty) {
+                    let decl = if final_ty != Type::String {
+                        format!("{} {new_name}", c_type_name(&final_ty)?)
+                    } else {
+                        format_var_decl(false, &final_ty, new_name)?
+                    };
+                    self.write_indent();
+                    writeln!(self.out, "{decl} = {src_name};").unwrap();
+                    self.untrack_owned_in_top_scope(src_name);
+                    self.track_owned_var(new_name.clone(), final_ty.clone());
+                    self.define(new_name.clone(), final_ty);
+                    continue;
+                }
+            }
             if self.emit_stmt(stmt)? {
                 always_returns = true;
             }
@@ -365,7 +402,9 @@ impl CGenerator {
                         }
                         let inferred = self.infer_expr(value);
                         let final_ty = ty.as_ref().map(resolve_type).unwrap_or(inferred.clone());
-                        let decl = if self.type_has_heap(&final_ty) && final_ty != Type::String {
+                        let decl = if (self.type_has_heap(&final_ty) && final_ty != Type::String)
+                            || matches!(final_ty, Type::Promise(_))
+                        {
                             format!("{} {name}", c_type_name(&final_ty)?)
                         } else {
                             format_var_decl(*mutable, &final_ty, name)?
@@ -479,6 +518,10 @@ impl CGenerator {
                 }
                 if self.in_main {
                     self.emit_all_releases(None);
+                    if self.uses_async {
+                        self.write_indent();
+                        writeln!(self.out, "nami_async_shutdown();").unwrap();
+                    }
                     writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
                     self.write_indent();
                     writeln!(
@@ -489,6 +532,35 @@ impl CGenerator {
                     writeln!(self.out, "#endif").unwrap();
                     self.write_indent();
                     writeln!(self.out, "return 0;").unwrap();
+                } else if let Type::Promise(inner) = self.current_return_ty.clone() {
+                    let pname = c_type_name(&Type::Promise(inner.clone()))?;
+                    if let Some(expr) = value {
+                        let val_c = self.emit_expr_as(expr, Some(&inner))?;
+                        let init = if self.type_has_heap(&inner) && is_borrowed_expr(expr) {
+                            self.retain_expr_for_type(&inner, &val_c)?
+                        } else {
+                            val_c
+                        };
+                        let tmp = self.next_tmp("pret");
+                        let inner_c = c_type_name(&inner)?;
+                        self.write_indent();
+                        writeln!(self.out, "const {inner_c} {tmp} = {init};").unwrap();
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(
+                            self.out,
+                            "return ({pname}){{ .job = NULL, .resolved = 1, .value = {tmp} }};"
+                        )
+                        .unwrap();
+                    } else {
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(
+                            self.out,
+                            "return ({pname}){{ .job = NULL, .resolved = 1 }};"
+                        )
+                        .unwrap();
+                    }
                 } else if let Some(expr) = value {
                     let expected = self.current_return_ty.clone();
                     let val_c = self.emit_expr_as(expr, Some(&expected))?;
@@ -914,9 +986,160 @@ impl CGenerator {
         target: SwitchTarget,
     ) -> Result<(), CodegenError> {
         let subj_ty = self.infer_expr(subject);
+
+        let emit_arm_body =
+            |this: &mut Self, body: &Expr, use_break: bool| -> Result<(), CodegenError> {
+                match &target {
+                    SwitchTarget::Return => {
+                        let ret_ty = this.infer_expr(body);
+                        let val_c = this.emit_expr(body)?;
+                        if ret_ty == Type::String {
+                            let tmp = this.next_tmp("swret");
+                            let init = if is_borrowed_expr(body) {
+                                format!("nami_str_retain({val_c})")
+                            } else {
+                                val_c
+                            };
+                            this.write_indent();
+                            writeln!(this.out, "const nami_str_t {tmp} = {init};").unwrap();
+                            this.emit_all_releases(None);
+                            this.write_indent();
+                            writeln!(this.out, "return {tmp};").unwrap();
+                        } else {
+                            this.emit_all_releases(None);
+                            this.write_indent();
+                            writeln!(this.out, "return {val_c};").unwrap();
+                        }
+                    }
+                    SwitchTarget::AssignVar(var_name) => {
+                        let arm_ty = this.infer_expr(body);
+                        let raw_c = this.emit_expr(body)?;
+                        let val_c = if arm_ty == Type::String && is_borrowed_expr(body) {
+                            format!("nami_str_retain({raw_c})")
+                        } else {
+                            raw_c
+                        };
+                        this.write_indent();
+                        writeln!(this.out, "{var_name} = {val_c};").unwrap();
+                        if use_break {
+                            this.write_indent();
+                            writeln!(this.out, "break;").unwrap();
+                        }
+                    }
+                    SwitchTarget::Discard => {
+                        if let ExprKind::Call { callee, args } = &body.kind
+                            && let ExprKind::Ident(fn_name) = &callee.kind
+                            && fn_name == "println"
+                            && args.len() == 1
+                        {
+                            this.emit_println(&args[0])?;
+                        } else {
+                            let val_c = this.emit_expr(body)?;
+                            this.write_indent();
+                            writeln!(this.out, "{val_c};").unwrap();
+                        }
+                        if use_break {
+                            this.write_indent();
+                            writeln!(this.out, "break;").unwrap();
+                        }
+                    }
+                }
+                Ok(())
+            };
+
+        // Primitive `switch` (`int`, `i32`, `u8`, `bool`, `string`).
+        if matches!(
+            subj_ty,
+            Type::Int | Type::I32 | Type::U8 | Type::Bool | Type::String
+        ) {
+            let subj_c = self.emit_expr(subject)?;
+            let tmp_subj = self.next_tmp("sw");
+            let needs_release = subj_ty == Type::String;
+            self.write_indent();
+            writeln!(self.out, "{{").unwrap();
+            self.indent += 1;
+            self.push_scope();
+
+            let decl = format_var_decl(true, &subj_ty, &tmp_subj)?;
+            if needs_release {
+                let init = if is_borrowed_expr(subject) {
+                    format!("nami_str_retain({subj_c})")
+                } else {
+                    subj_c
+                };
+                self.write_indent();
+                writeln!(self.out, "{decl} = {init};").unwrap();
+                self.track_owned_var(tmp_subj.clone(), Type::String);
+            } else {
+                self.write_indent();
+                writeln!(self.out, "{decl} = {subj_c};").unwrap();
+            }
+
+            if arms.len() == 1 && matches!(arms[0].pattern, SwitchPattern::Default) {
+                emit_arm_body(self, &arms[0].body, false)?;
+            } else {
+                for (i, arm) in arms.iter().enumerate() {
+                    let kw = if i == 0 { "if" } else { "else if" };
+                    match &arm.pattern {
+                        SwitchPattern::Int(v) => {
+                            let lit = if *v == i64::MIN {
+                                "INT64_MIN".to_string()
+                            } else {
+                                format!("INT64_C({v})")
+                            };
+                            self.write_indent();
+                            writeln!(self.out, "{kw} ((int64_t){tmp_subj} == {lit}) {{").unwrap();
+                        }
+                        SwitchPattern::Bool(b) => {
+                            let lit = if *b { "true" } else { "false" };
+                            self.write_indent();
+                            writeln!(self.out, "{kw} ({tmp_subj} == {lit}) {{").unwrap();
+                        }
+                        SwitchPattern::String(s) => {
+                            let esc = escape_c_string(s);
+                            self.write_indent();
+                            writeln!(
+                                self.out,
+                                "{kw} ({tmp_subj}.ptr != NULL && strcmp({tmp_subj}.ptr, {esc}) == 0) {{"
+                            )
+                            .unwrap();
+                        }
+                        SwitchPattern::Default => {
+                            self.write_indent();
+                            writeln!(self.out, "else {{").unwrap();
+                        }
+                        SwitchPattern::Variant { .. } => {
+                            return Err(CodegenError {
+                                message: format!(
+                                    "unexpected variant pattern in switch on `{subj_ty}`"
+                                ),
+                            });
+                        }
+                    }
+                    self.indent += 1;
+                    self.push_scope();
+                    emit_arm_body(self, &arm.body, false)?;
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                }
+            }
+
+            // Release retained string subject on normal exit path.
+            self.emit_top_scope_releases();
+            self.pop_scope();
+            self.indent -= 1;
+            self.write_indent();
+            writeln!(self.out, "}}").unwrap();
+            return Ok(());
+        }
+
         let Type::Named(union_name) = subj_ty else {
             return Err(CodegenError {
-                message: format!("switch subject must be a union type, got `{subj_ty}`"),
+                message: format!(
+                    "switch subject must be a union or primitive type, got `{subj_ty}`"
+                ),
             });
         };
         let union_info = self
@@ -935,79 +1158,53 @@ impl CGenerator {
         self.indent += 1;
 
         for arm in arms {
-            let (idx, variant) = union_info
-                .variants
-                .iter()
-                .enumerate()
-                .find(|(_, v)| v.tag_value == arm.tag_value)
-                .ok_or_else(|| CodegenError {
-                    message: format!("unknown variant in switch on `{union_name}`"),
-                })?;
+            match &arm.pattern {
+                SwitchPattern::Variant {
+                    tag_value,
+                    bindings,
+                    ..
+                } => {
+                    let (idx, variant) = union_info
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| &v.tag_value == tag_value)
+                        .ok_or_else(|| CodegenError {
+                            message: format!("unknown variant in switch on `{union_name}`"),
+                        })?;
 
-            self.write_indent();
-            writeln!(self.out, "case {idx}: {{").unwrap();
-            self.indent += 1;
-            self.push_scope();
-            for b_name in &arm.bindings {
-                if let Some((_, fty)) = variant.fields.iter().find(|(n, _)| n == b_name) {
-                    let decl = format_var_decl(false, fty, b_name)?;
                     self.write_indent();
-                    writeln!(self.out, "{decl} = {tmp_subj}.data.v{idx}.{b_name};").unwrap();
-                    self.define(b_name.clone(), fty.clone());
+                    writeln!(self.out, "case {idx}: {{").unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    for b_name in bindings {
+                        if let Some((_, fty)) = variant.fields.iter().find(|(n, _)| n == b_name) {
+                            let decl = format_var_decl(false, fty, b_name)?;
+                            self.write_indent();
+                            writeln!(self.out, "{decl} = {tmp_subj}.data.v{idx}.{b_name};")
+                                .unwrap();
+                            self.define(b_name.clone(), fty.clone());
+                        }
+                    }
+                    emit_arm_body(self, &arm.body, true)?;
+                    self.pop_scope();
+                }
+                SwitchPattern::Default => {
+                    self.write_indent();
+                    writeln!(self.out, "default: {{").unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    emit_arm_body(self, &arm.body, true)?;
+                    self.pop_scope();
+                }
+                _ => {
+                    return Err(CodegenError {
+                        message: format!(
+                            "expected variant or default pattern in switch on `{union_name}`"
+                        ),
+                    });
                 }
             }
-            match &target {
-                SwitchTarget::Return => {
-                    let ret_ty = self.infer_expr(&arm.body);
-                    let val_c = self.emit_expr(&arm.body)?;
-                    if ret_ty == Type::String {
-                        let tmp = self.next_tmp("swret");
-                        let init = if is_borrowed_expr(&arm.body) {
-                            format!("nami_str_retain({val_c})")
-                        } else {
-                            val_c
-                        };
-                        self.write_indent();
-                        writeln!(self.out, "const nami_str_t {tmp} = {init};").unwrap();
-                        self.emit_all_releases(None);
-                        self.write_indent();
-                        writeln!(self.out, "return {tmp};").unwrap();
-                    } else {
-                        self.emit_all_releases(None);
-                        self.write_indent();
-                        writeln!(self.out, "return {val_c};").unwrap();
-                    }
-                }
-                SwitchTarget::AssignVar(var_name) => {
-                    let arm_ty = self.infer_expr(&arm.body);
-                    let raw_c = self.emit_expr(&arm.body)?;
-                    let val_c = if arm_ty == Type::String && is_borrowed_expr(&arm.body) {
-                        format!("nami_str_retain({raw_c})")
-                    } else {
-                        raw_c
-                    };
-                    self.write_indent();
-                    writeln!(self.out, "{var_name} = {val_c};").unwrap();
-                    self.write_indent();
-                    writeln!(self.out, "break;").unwrap();
-                }
-                SwitchTarget::Discard => {
-                    if let ExprKind::Call { callee, args } = &arm.body.kind
-                        && let ExprKind::Ident(fn_name) = &callee.kind
-                        && fn_name == "println"
-                        && args.len() == 1
-                    {
-                        self.emit_println(&args[0])?;
-                    } else {
-                        let val_c = self.emit_expr(&arm.body)?;
-                        self.write_indent();
-                        writeln!(self.out, "{val_c};").unwrap();
-                    }
-                    self.write_indent();
-                    writeln!(self.out, "break;").unwrap();
-                }
-            }
-            self.pop_scope();
             self.indent -= 1;
             self.write_indent();
             writeln!(self.out, "}}").unwrap();
@@ -1017,5 +1214,94 @@ impl CGenerator {
         self.write_indent();
         writeln!(self.out, "}}").unwrap();
         Ok(())
+    }
+}
+
+fn stmt_list_refs_ident(stmts: &[Stmt], name: &str) -> bool {
+    stmts.iter().any(|s| stmt_refs_ident(s, name))
+}
+
+fn block_refs_ident(block: &Block, name: &str) -> bool {
+    stmt_list_refs_ident(&block.stmts, name)
+}
+
+fn stmt_refs_ident(stmt: &Stmt, name: &str) -> bool {
+    match stmt {
+        Stmt::VarDecl { value, .. } => expr_refs_ident(value, name),
+        Stmt::Assign { target, value, .. } => {
+            expr_refs_ident(target, name) || expr_refs_ident(value, name)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(|e| expr_refs_ident(e, name)),
+        Stmt::Expr(expr) => expr_refs_ident(expr, name),
+        Stmt::If {
+            condition,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            expr_refs_ident(condition, name)
+                || block_refs_ident(then_block, name)
+                || match else_branch {
+                    Some(ElseBranch::Block(b)) => block_refs_ident(b, name),
+                    Some(ElseBranch::If(s)) => stmt_refs_ident(s, name),
+                    None => false,
+                }
+        }
+        Stmt::While {
+            condition, body, ..
+        } => expr_refs_ident(condition, name) || block_refs_ident(body, name),
+        Stmt::ForOf { iterable, body, .. } => {
+            expr_refs_ident(iterable, name) || block_refs_ident(body, name)
+        }
+        Stmt::ForClassic {
+            init,
+            condition,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref().is_some_and(|s| stmt_refs_ident(s, name))
+                || condition.as_ref().is_some_and(|e| expr_refs_ident(e, name))
+                || update.as_deref().is_some_and(|s| stmt_refs_ident(s, name))
+                || block_refs_ident(body, name)
+        }
+        Stmt::Break { .. } | Stmt::Continue { .. } => false,
+    }
+}
+
+fn expr_refs_ident(expr: &Expr, name: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(n) => n == name,
+        ExprKind::Call { callee, args } => {
+            expr_refs_ident(callee, name) || args.iter().any(|a| expr_refs_ident(a, name))
+        }
+        ExprKind::Template(parts) => parts.iter().any(|p| match p {
+            TemplatePart::Expr { expr: e, .. } => expr_refs_ident(e, name),
+            TemplatePart::Literal(_) => false,
+        }),
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try { expr: inner }
+        | ExprKind::Await { expr: inner } => expr_refs_ident(inner, name),
+        ExprKind::Binary { left, right, .. } => {
+            expr_refs_ident(left, name) || expr_refs_ident(right, name)
+        }
+        ExprKind::Member { object, .. } | ExprKind::OptionalMember { object, .. } => {
+            expr_refs_ident(object, name)
+        }
+        ExprKind::Index { object, index } => {
+            expr_refs_ident(object, name) || expr_refs_ident(index, name)
+        }
+        ExprKind::Tuple(elems) => elems.iter().any(|e| expr_refs_ident(e, name)),
+        ExprKind::ObjectLit(entries) => entries.iter().any(|(_, v)| expr_refs_ident(v, name)),
+        ExprKind::Switch { subject, arms } => {
+            expr_refs_ident(subject, name) || arms.iter().any(|a| expr_refs_ident(&a.body, name))
+        }
+        ExprKind::Arrow { body, .. } => expr_refs_ident(body, name),
+        ExprKind::Closure { body, .. } => block_refs_ident(body, name),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::String(_)
+        | ExprKind::Null => false,
     }
 }

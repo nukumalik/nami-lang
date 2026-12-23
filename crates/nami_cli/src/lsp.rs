@@ -27,7 +27,7 @@ pub fn run_lsp_server() {
             "initialize" => {
                 if let Some(req_id) = id {
                     let resp = format!(
-                        r#"{{"jsonrpc":"2.0","id":{},"result":{{"capabilities":{{"textDocumentSync":1,"documentFormattingProvider":true,"hoverProvider":true,"definitionProvider":true,"completionProvider":{{"triggerCharacters":["."]}}}},"serverInfo":{{"name":"nami-lsp","version":"0.2.0"}}}}}}"#,
+                        r#"{{"jsonrpc":"2.0","id":{},"result":{{"capabilities":{{"textDocumentSync":1,"documentFormattingProvider":true,"hoverProvider":true,"definitionProvider":true,"completionProvider":{{"triggerCharacters":["."]}}}},"serverInfo":{{"name":"nami-lsp","version":"0.3.0"}}}}}}"#,
                         id_to_json(&req_id)
                     );
                     write_message(&mut writer, &resp);
@@ -329,8 +329,17 @@ fn hover_info_for(src: &str, word: &str) -> Option<String> {
         "removeFile" => Some("function removeFile(path: string): [bool, Error?]"),
         "parseJSON" => Some("function parseJSON(src: string): [JsonValue, Error?]"),
         "toJSON" => Some("function toJSON(val: JsonValue): string"),
+        "httpGet" => Some("function httpGet(url: string): [string, Error?]"),
+        "httpPost" => Some(
+            "function httpPost(url: string, body: string, contentType: string): [string, Error?]",
+        ),
+        "sleepAsync" => Some("function sleepAsync(ms: int): Promise<void>"),
+        "readFileAsync" => Some("function readFileAsync(path: string): Promise<[string, Error?]>"),
         "toInt" => Some("function toInt(value): int?"),
+        "toI32" => Some("function toI32(value): i32"),
+        "toU8" => Some("function toU8(value): u8"),
         "toFloat" => Some("function toFloat(value): float?"),
+        "toF32" => Some("function toF32(value): f32"),
         "toString" => Some("function toString(value): string"),
         "toBool" => Some("function toBool(value): bool"),
         "assert" => Some("function assert(cond: bool, msg?: string): void"),
@@ -364,11 +373,36 @@ fn hover_info_for(src: &str, word: &str) -> Option<String> {
                     .as_ref()
                     .map(|r| format!("{}.", resolve_type(r)))
                     .unwrap_or_default();
+                let kw = if f.is_async {
+                    "async function"
+                } else {
+                    "function"
+                };
                 return Some(format!(
-                    "```nami\nfunction {recv}{}({}): {ret}\n```",
+                    "```nami\n{kw} {recv}{}({}): {ret}\n```",
                     f.name,
                     params.join(", ")
                 ));
+            }
+            Item::ExternBlock(eb) => {
+                if let Some(ext) = eb.functions.iter().find(|f| f.name == word) {
+                    let params: Vec<String> = ext
+                        .params
+                        .iter()
+                        .map(|p| format!("{}: {}", p.name, resolve_type(&p.ty)))
+                        .collect();
+                    let ret = ext
+                        .return_type
+                        .as_ref()
+                        .map(resolve_type)
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "void".to_string());
+                    return Some(format!(
+                        "```nami\nextern \"C\" function {}({}): {ret}\n```",
+                        ext.name,
+                        params.join(", ")
+                    ));
+                }
             }
             Item::TypeDecl(t) if t.name == word => {
                 let kw = if t.is_ref { "ref type" } else { "type" };
@@ -485,6 +519,9 @@ fn completion_items_json(src: &str, line: usize, character: usize) -> String {
             "const",
             "let",
             "function",
+            "async",
+            "await",
+            "extern",
             "type",
             "ref",
             "weak",
@@ -498,6 +535,7 @@ fn completion_items_json(src: &str, line: usize, character: usize) -> String {
             "return",
             "switch",
             "case",
+            "default",
             "import",
             "export",
             "from",
@@ -510,12 +548,17 @@ fn completion_items_json(src: &str, line: usize, character: usize) -> String {
         }
         for ty in [
             "int",
+            "i32",
+            "u8",
             "float",
+            "f32",
             "bool",
             "string",
             "void",
+            "ptr",
             "Error",
             "Map",
+            "Promise",
             "JsonValue",
         ] {
             push_item(&mut items, ty, 22, "type");
@@ -535,8 +578,18 @@ fn completion_items_json(src: &str, line: usize, character: usize) -> String {
             ("removeFile", "(path: string): [bool, Error?]"),
             ("parseJSON", "(src: string): [JsonValue, Error?]"),
             ("toJSON", "(val: JsonValue): string"),
+            ("httpGet", "(url: string): [string, Error?]"),
+            (
+                "httpPost",
+                "(url: string, body: string, contentType: string): [string, Error?]",
+            ),
+            ("sleepAsync", "(ms: int): Promise<void>"),
+            ("readFileAsync", "(path: string): Promise<[string, Error?]>"),
             ("toInt", "(value): int?"),
+            ("toI32", "(value): i32"),
+            ("toU8", "(value): u8"),
             ("toFloat", "(value): float?"),
+            ("toF32", "(value): f32"),
             ("toString", "(value): string"),
             ("toBool", "(value): bool"),
             ("assert", "(cond: bool, msg?: string): void"),
@@ -548,7 +601,17 @@ fn completion_items_json(src: &str, line: usize, character: usize) -> String {
             for item in &program.items {
                 match item {
                     Item::Function(f) if f.receiver.is_none() => {
-                        push_item(&mut items, &f.name, 3, "function");
+                        let d = if f.is_async {
+                            "async function"
+                        } else {
+                            "function"
+                        };
+                        push_item(&mut items, &f.name, 3, d);
+                    }
+                    Item::ExternBlock(eb) => {
+                        for ext in &eb.functions {
+                            push_item(&mut items, &ext.name, 3, "extern \"C\" function");
+                        }
                     }
                     Item::TypeDecl(t) => {
                         let d = if t.is_ref { "ref type" } else { "type" };
@@ -574,6 +637,11 @@ fn definition_span_for(src: &str, word: &str) -> Option<Span> {
     for item in &program.items {
         match item {
             Item::Function(f) if f.name == word => return Some(f.span),
+            Item::ExternBlock(eb) => {
+                if let Some(ext) = eb.functions.iter().find(|f| f.name == word) {
+                    return Some(ext.span);
+                }
+            }
             Item::TypeDecl(t) if t.name == word => return Some(t.span),
             Item::UnionDecl(u) if u.name == word => return Some(u.span),
             Item::InterfaceDecl(i) if i.name == word => return Some(i.span),
@@ -877,5 +945,25 @@ mod tests {
         assert_eq!(span.line, 1);
         let nspan = definition_span_for(src, "Node").unwrap();
         assert_eq!(nspan.line, 4);
+
+        let v03 = "extern \"C\" {\n  header: \"math.h\"\n  link: \"m\"\n  function sqrt(x: float): float\n}\nasync function runJob(): Promise<void> {\n  await sleepAsync(1)\n}\n";
+        let v03_comp = completion_items_json(v03, 6, 2);
+        assert!(v03_comp.contains(r#""label":"sqrt""#));
+        assert!(v03_comp.contains(r#""label":"sleepAsync""#));
+        assert!(v03_comp.contains(r#""label":"httpGet""#));
+        assert!(v03_comp.contains(r#""label":"default""#));
+        assert!(v03_comp.contains(r#""label":"Promise""#));
+        assert!(v03_comp.contains(r#""label":"ptr""#));
+        assert!(
+            hover_info_for(v03, "sqrt")
+                .unwrap()
+                .contains("extern \"C\" function sqrt")
+        );
+        assert!(
+            hover_info_for(v03, "runJob")
+                .unwrap()
+                .contains("async function runJob")
+        );
+        assert_eq!(definition_span_for(v03, "sqrt").unwrap().line, 4);
     }
 }

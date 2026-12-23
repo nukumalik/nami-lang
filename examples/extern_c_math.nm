@@ -1,0 +1,11 @@
+extern "C" {
+  header: "math.h"
+  link: "m"
+  function sqrt(x: float): float
+  function hypot(x: float, y: float): float
+}
+
+function main(): void {
+  println(`sqrt(16)=${sqrt(16.0):.2f}`)
+  println(`hypot(3,4)=${hypot(3.0, 4.0):.2f}`)
+}

@@ -216,7 +216,11 @@ impl TypeChecker {
             ExprKind::String(_) => Type::String,
             ExprKind::Template(parts) => {
                 for part in parts {
-                    if let TemplatePart::Expr(inner) = part {
+                    if let TemplatePart::Expr {
+                        expr: inner,
+                        format,
+                    } = part
+                    {
                         let inner_ty = self.check_expr(inner);
                         if !matches!(
                             inner_ty,
@@ -235,6 +239,36 @@ impl TypeChecker {
                                 ),
                                 inner.span,
                             );
+                        } else if let Some(spec) = format {
+                            match parse_format_spec(spec) {
+                                Ok(FormatKind::FixedFloat { .. }) => {
+                                    if !matches!(inner_ty, Type::Float | Type::F32 | Type::Unknown)
+                                    {
+                                        self.error(
+                                            format!(
+                                                "float format specifier `:{spec}` cannot be applied to `{inner_ty}`"
+                                            ),
+                                            inner.span,
+                                        );
+                                    }
+                                }
+                                Ok(_) => {
+                                    if !matches!(
+                                        inner_ty,
+                                        Type::Int | Type::I32 | Type::U8 | Type::Unknown
+                                    ) {
+                                        self.error(
+                                            format!(
+                                                "integer format specifier `:{spec}` cannot be applied to `{inner_ty}`"
+                                            ),
+                                            inner.span,
+                                        );
+                                    }
+                                }
+                                Err(msg) => {
+                                    self.error(msg, inner.span);
+                                }
+                            }
                         }
                     }
                 }
@@ -280,126 +314,349 @@ impl TypeChecker {
             ExprKind::ObjectLit(_) => self.check_expr_with_expected(expr, None),
             ExprKind::Switch { subject, arms } => {
                 let subj_ty = self.check_expr(subject);
-                let Type::Named(union_name) = subj_ty else {
-                    if subj_ty != Type::Unknown {
-                        self.error(
-                            format!(
-                                "`switch` requires a discriminated union type, found `{subj_ty}`"
-                            ),
-                            subject.span,
-                        );
-                    }
-                    return Type::Unknown;
-                };
-                let Some(union_info) = self.unions.get(&union_name).cloned() else {
-                    self.error(
-                        format!("type `{union_name}` is not a discriminated union"),
-                        subject.span,
-                    );
-                    return Type::Unknown;
-                };
-
-                let mut covered: HashSet<TagValue> = HashSet::new();
                 let mut result_ty: Option<Type> = None;
 
-                for arm in arms {
-                    if arm.tag_field != union_info.tag_field {
-                        self.error(
-                            format!(
-                                "expected discriminant field `{}` in switch case on `{union_name}`, found `{}`",
-                                union_info.tag_field, arm.tag_field
-                            ),
-                            arm.span,
-                        );
-                        continue;
-                    }
-                    let Some(variant) = union_info
-                        .variants
-                        .iter()
-                        .find(|v| v.tag_value == arm.tag_value)
-                    else {
-                        self.error(
-                            format!(
-                                "unknown variant `{}: {}` for union `{union_name}`",
-                                arm.tag_field,
-                                format_tag(&arm.tag_value)
-                            ),
-                            arm.span,
-                        );
-                        continue;
-                    };
-                    if !covered.insert(arm.tag_value.clone()) {
-                        self.error(
-                            format!(
-                                "duplicate switch case `{}: {}` for union `{union_name}`",
-                                arm.tag_field,
-                                format_tag(&arm.tag_value)
-                            ),
-                            arm.span,
-                        );
-                    }
-
-                    self.push_scope();
-                    for b_name in &arm.bindings {
-                        let Some((_, f_ty)) = variant.fields.iter().find(|(n, _)| n == b_name)
-                        else {
-                            self.error(
-                                format!(
-                                    "variant `{}: {}` of `{union_name}` has no field `{b_name}`",
-                                    arm.tag_field,
-                                    format_tag(&arm.tag_value)
-                                ),
-                                arm.span,
-                            );
-                            continue;
-                        };
-                        self.define(
-                            b_name.clone(),
-                            Binding {
-                                ty: f_ty.clone(),
-                                mutable: false,
-                                guarded_by_err: None,
-                                narrowed_non_null: false,
-                            },
-                        );
-                    }
-                    let arm_ty = self.check_expr(&arm.body);
-                    self.pop_scope();
-
-                    if let Some(ref prev_ty) = result_ty {
+                let unify_arm_ty = |checker: &mut TypeChecker,
+                                    result_ty: &mut Option<Type>,
+                                    arm_ty: Type,
+                                    span: Span| {
+                    if let Some(prev_ty) = result_ty {
                         if !is_assignable(&arm_ty, prev_ty) && !is_assignable(prev_ty, &arm_ty) {
-                            self.error(
+                            checker.error(
                                 format!(
                                     "switch arm type mismatch: expected `{prev_ty}`, found `{arm_ty}`"
                                 ),
-                                arm.body.span,
+                                span,
                             );
                         }
                     } else {
-                        result_ty = Some(arm_ty);
+                        *result_ty = Some(arm_ty);
                     }
-                }
+                };
 
-                let missing: Vec<String> = union_info
-                    .variants
-                    .iter()
-                    .filter(|v| !covered.contains(&v.tag_value))
-                    .map(|v| {
-                        format!(
-                            "{{ {}: {} }}",
-                            union_info.tag_field,
-                            format_tag(&v.tag_value)
-                        )
-                    })
-                    .collect();
-                if !missing.is_empty() {
-                    self.error(
-                        format!(
-                            "non-exhaustive switch on `{union_name}`: missing case(s): {}",
-                            missing.join(", ")
-                        ),
-                        expr.span,
-                    );
+                match subj_ty {
+                    Type::Named(union_name) => {
+                        let Some(union_info) = self.unions.get(&union_name).cloned() else {
+                            self.error(
+                                format!("type `{union_name}` is not a discriminated union"),
+                                subject.span,
+                            );
+                            return Type::Unknown;
+                        };
+
+                        let mut covered: HashSet<TagValue> = HashSet::new();
+                        let mut has_default = false;
+
+                        for arm in arms {
+                            match &arm.pattern {
+                                SwitchPattern::Variant {
+                                    tag_field,
+                                    tag_value,
+                                    bindings,
+                                } => {
+                                    if tag_field != &union_info.tag_field {
+                                        self.error(
+                                            format!(
+                                                "expected discriminant field `{}` in switch case on `{union_name}`, found `{tag_field}`",
+                                                union_info.tag_field
+                                            ),
+                                            arm.span,
+                                        );
+                                        continue;
+                                    }
+                                    let Some(variant) = union_info
+                                        .variants
+                                        .iter()
+                                        .find(|v| &v.tag_value == tag_value)
+                                    else {
+                                        self.error(
+                                            format!(
+                                                "unknown variant `{}: {}` for union `{union_name}`",
+                                                tag_field,
+                                                format_tag(tag_value)
+                                            ),
+                                            arm.span,
+                                        );
+                                        continue;
+                                    };
+                                    if !covered.insert(tag_value.clone()) {
+                                        self.error(
+                                            format!(
+                                                "duplicate switch case `{}: {}` for union `{union_name}`",
+                                                tag_field,
+                                                format_tag(tag_value)
+                                            ),
+                                            arm.span,
+                                        );
+                                    }
+
+                                    self.push_scope();
+                                    for b_name in bindings {
+                                        let Some((_, f_ty)) =
+                                            variant.fields.iter().find(|(n, _)| n == b_name)
+                                        else {
+                                            self.error(
+                                                format!(
+                                                    "variant `{}: {}` of `{union_name}` has no field `{b_name}`",
+                                                    tag_field,
+                                                    format_tag(tag_value)
+                                                ),
+                                                arm.span,
+                                            );
+                                            continue;
+                                        };
+                                        self.define(
+                                            b_name.clone(),
+                                            Binding {
+                                                ty: f_ty.clone(),
+                                                mutable: false,
+                                                guarded_by_err: None,
+                                                narrowed_non_null: false,
+                                            },
+                                        );
+                                    }
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    self.pop_scope();
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                SwitchPattern::Default => {
+                                    if has_default {
+                                        self.error(
+                                            "duplicate `default` arm in switch".to_string(),
+                                            arm.span,
+                                        );
+                                        continue;
+                                    }
+                                    has_default = true;
+                                    if covered.len() == union_info.variants.len() {
+                                        self.error(
+                                            format!(
+                                                "unreachable `default` arm: all variants of `{union_name}` are already covered"
+                                            ),
+                                            arm.span,
+                                        );
+                                    }
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                _ => {
+                                    self.error(
+                                        format!(
+                                            "expected variant pattern for union `{union_name}` in switch case"
+                                        ),
+                                        arm.span,
+                                    );
+                                }
+                            }
+                        }
+
+                        if !has_default {
+                            let missing: Vec<String> = union_info
+                                .variants
+                                .iter()
+                                .filter(|v| !covered.contains(&v.tag_value))
+                                .map(|v| {
+                                    format!(
+                                        "{{ {}: {} }}",
+                                        union_info.tag_field,
+                                        format_tag(&v.tag_value)
+                                    )
+                                })
+                                .collect();
+                            if !missing.is_empty() {
+                                self.error(
+                                    format!(
+                                        "non-exhaustive switch on `{union_name}`: missing case(s): {}",
+                                        missing.join(", ")
+                                    ),
+                                    expr.span,
+                                );
+                            }
+                        }
+                    }
+                    Type::Int | Type::I32 | Type::U8 => {
+                        let mut covered: HashSet<i64> = HashSet::new();
+                        let mut has_default = false;
+                        for arm in arms {
+                            match &arm.pattern {
+                                SwitchPattern::Int(v) => {
+                                    if subj_ty == Type::U8 && !(0..=255).contains(v) {
+                                        self.error(
+                                            format!(
+                                                "switch case `{v}` is out of range for `u8` (0..=255)"
+                                            ),
+                                            arm.span,
+                                        );
+                                    } else if subj_ty == Type::I32
+                                        && !(i32::MIN as i64..=i32::MAX as i64).contains(v)
+                                    {
+                                        self.error(
+                                            format!(
+                                                "switch case `{v}` is out of range for `i32` ({}..={})",
+                                                i32::MIN,
+                                                i32::MAX
+                                            ),
+                                            arm.span,
+                                        );
+                                    }
+                                    if !covered.insert(*v) {
+                                        self.error(
+                                            format!("duplicate switch case `{v}`"),
+                                            arm.span,
+                                        );
+                                    }
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                SwitchPattern::Default => {
+                                    if has_default {
+                                        self.error(
+                                            "duplicate `default` arm in switch".to_string(),
+                                            arm.span,
+                                        );
+                                        continue;
+                                    }
+                                    has_default = true;
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                _ => {
+                                    self.error(
+                                        format!(
+                                            "expected integer literal pattern for switch on `{subj_ty}`"
+                                        ),
+                                        arm.span,
+                                    );
+                                }
+                            }
+                        }
+                        if !has_default {
+                            self.error(
+                                format!(
+                                    "non-exhaustive switch on `{subj_ty}`: add a `default => ...` arm"
+                                ),
+                                expr.span,
+                            );
+                        }
+                    }
+                    Type::String => {
+                        let mut covered: HashSet<String> = HashSet::new();
+                        let mut has_default = false;
+                        for arm in arms {
+                            match &arm.pattern {
+                                SwitchPattern::String(s) => {
+                                    if !covered.insert(s.clone()) {
+                                        self.error(
+                                            format!("duplicate switch case `\"{s}\"`"),
+                                            arm.span,
+                                        );
+                                    }
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                SwitchPattern::Default => {
+                                    if has_default {
+                                        self.error(
+                                            "duplicate `default` arm in switch".to_string(),
+                                            arm.span,
+                                        );
+                                        continue;
+                                    }
+                                    has_default = true;
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                _ => {
+                                    self.error(
+                                        "expected string literal pattern for switch on `string`"
+                                            .to_string(),
+                                        arm.span,
+                                    );
+                                }
+                            }
+                        }
+                        if !has_default {
+                            self.error(
+                                "non-exhaustive switch on `string`: add a `default => ...` arm"
+                                    .to_string(),
+                                expr.span,
+                            );
+                        }
+                    }
+                    Type::Bool => {
+                        let mut has_true = false;
+                        let mut has_false = false;
+                        let mut has_default = false;
+                        for arm in arms {
+                            match &arm.pattern {
+                                SwitchPattern::Bool(true) => {
+                                    if has_true {
+                                        self.error(
+                                            "duplicate switch case `true`".to_string(),
+                                            arm.span,
+                                        );
+                                    }
+                                    has_true = true;
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                SwitchPattern::Bool(false) => {
+                                    if has_false {
+                                        self.error(
+                                            "duplicate switch case `false`".to_string(),
+                                            arm.span,
+                                        );
+                                    }
+                                    has_false = true;
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                SwitchPattern::Default => {
+                                    if has_default {
+                                        self.error(
+                                            "duplicate `default` arm in switch".to_string(),
+                                            arm.span,
+                                        );
+                                        continue;
+                                    }
+                                    has_default = true;
+                                    if has_true && has_false {
+                                        self.error(
+                                            "unreachable `default` arm: both `true` and `false` are already covered"
+                                                .to_string(),
+                                            arm.span,
+                                        );
+                                    }
+                                    let arm_ty = self.check_expr(&arm.body);
+                                    unify_arm_ty(self, &mut result_ty, arm_ty, arm.body.span);
+                                }
+                                _ => {
+                                    self.error(
+                                        "expected boolean literal pattern (`true` or `false`) for switch on `bool`"
+                                            .to_string(),
+                                        arm.span,
+                                    );
+                                }
+                            }
+                        }
+                        if !(has_default || (has_true && has_false)) {
+                            self.error(
+                                "non-exhaustive switch on `bool`: cover both `true` and `false` or add `default`"
+                                    .to_string(),
+                                expr.span,
+                            );
+                        }
+                    }
+                    Type::Unknown => return Type::Unknown,
+                    other => {
+                        self.error(
+                            format!(
+                                "`switch` requires a discriminated union, `int`, `i32`, `u8`, `string`, or `bool`, found `{other}`"
+                            ),
+                            subject.span,
+                        );
+                        return Type::Unknown;
+                    }
                 }
 
                 result_ty.unwrap_or(Type::Void)
@@ -1366,6 +1623,26 @@ impl TypeChecker {
                     field_ty
                 } else {
                     Type::Nullable(Box::new(field_ty))
+                }
+            }
+            ExprKind::Await { expr: inner } => {
+                if !self.in_async {
+                    self.error(
+                        "`await` can only be used inside an `async function`".to_string(),
+                        expr.span,
+                    );
+                }
+                let inner_ty = self.check_expr(inner);
+                match inner_ty {
+                    Type::Promise(val_ty) => *val_ty,
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(
+                            format!("`await` expects a `Promise<T>`, found `{other}`"),
+                            inner.span,
+                        );
+                        Type::Unknown
+                    }
                 }
             }
             ExprKind::Try { expr: inner } => {

@@ -17,10 +17,29 @@ pub struct ImportDecl {
 pub enum Item {
     Import(ImportDecl),
     Function(FunctionDecl),
+    ExternBlock(ExternBlockDecl),
     TestDecl(TestDecl),
     TypeDecl(TypeDecl),
     UnionDecl(UnionDecl),
     InterfaceDecl(InterfaceDecl),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFnDecl {
+    pub exported: bool,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternBlockDecl {
+    pub abi: String,
+    pub header: Option<String>,
+    pub link: Option<String>,
+    pub functions: Vec<ExternFnDecl>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,10 +89,21 @@ pub struct UnionVariant {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum SwitchPattern {
+    Variant {
+        tag_field: String,
+        tag_value: TagValue,
+        bindings: Vec<String>,
+    },
+    Int(i64),
+    String(String),
+    Bool(bool),
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SwitchArm {
-    pub tag_field: String,
-    pub tag_value: TagValue,
-    pub bindings: Vec<String>,
+    pub pattern: SwitchPattern,
     pub body: Expr,
     pub span: Span,
 }
@@ -107,6 +137,7 @@ pub struct StructField {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDecl {
     pub exported: bool,
+    pub is_async: bool,
     pub receiver: Option<TypeExpr>,
     pub name: String,
     pub type_params: Vec<TypeParam>,
@@ -139,6 +170,7 @@ pub enum TypeKind {
     Bool,
     String,
     Void,
+    Ptr,
     Error,
     Named(String),
     Generic(String, Vec<TypeExpr>),
@@ -146,6 +178,7 @@ pub enum TypeKind {
     Weak(Box<TypeExpr>),
     Array(Box<TypeExpr>),
     Map(Box<TypeExpr>, Box<TypeExpr>),
+    Promise(Box<TypeExpr>),
     Tuple(Vec<TypeExpr>),
     Fn(Vec<TypeExpr>, Box<TypeExpr>),
 }
@@ -229,7 +262,7 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TemplatePart {
     Literal(String),
-    Expr(Expr),
+    Expr { expr: Expr, format: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -269,6 +302,9 @@ pub enum ExprKind {
         property: String,
     },
     Try {
+        expr: Box<Expr>,
+    },
+    Await {
         expr: Box<Expr>,
     },
     Arrow {

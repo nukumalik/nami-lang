@@ -85,7 +85,7 @@ def run_suite(name, specs):
 def std_specs(bench, runs_py=3):
     d = BENCH_DIR / bench
     return [
-        ("Nami v0.2", [str(NAMI_BIN), "build", str(d / "bench.nm"), "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami", 5, None),
+        ("Nami v0.3", [str(NAMI_BIN), "build", str(d / "bench.nm"), "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami", 5, None),
         ("C (GCC -O2)", ["cc", "-O2", "-std=c11", str(d / "bench.c"), "-o", f"/tmp/{bench}_c"], [f"/tmp/{bench}_c"], f"/tmp/{bench}_c", 5, None),
         ("Rust (`-O`)", ["rustc", "-O", str(d / "bench.rs"), "-o", f"/tmp/{bench}_rs"], [f"/tmp/{bench}_rs"], f"/tmp/{bench}_rs", 5, None),
         ("Node.js", None, ["node", str(d / "bench.js")], None, 3, None),
@@ -98,7 +98,7 @@ def json_specs():
     rs_dir = d / "rust"
     rs_bin = rs_dir / "target" / "release" / "json_bench"
     return [
-        ("Nami v0.2", [str(NAMI_BIN), "build", str(d / "bench.nm"), "-o", "/tmp/json_nami"], ["/tmp/json_nami"], "/tmp/json_nami", 5, None),
+        ("Nami v0.3", [str(NAMI_BIN), "build", str(d / "bench.nm"), "-o", "/tmp/json_nami"], ["/tmp/json_nami"], "/tmp/json_nami", 5, None),
         ("C (GCC -O2)", ["cc", "-O2", "-std=c11", str(d / "bench.c"), "-o", "/tmp/json_c"], ["/tmp/json_c"], "/tmp/json_c", 5, None),
         ("Rust (`serde_json`)", ["cargo", "build", "--release", "-q"], [str(rs_bin)], str(rs_bin), 5, str(rs_dir)),
         ("Node.js", None, ["node", str(d / "bench.js")], None, 3, None),
@@ -114,6 +114,8 @@ SUITES = [
     ("map", "5. Hash Map (`Map<string, int>`) — 200K insert/get/delete", lambda: std_specs("map", runs_py=3)),
     ("array_hof", "6. Array + HOF (`filter`/`map`/`sum`) — 500K elements", lambda: std_specs("array_hof", runs_py=3)),
     ("json", "7. JSON Parse + Lookup + Stringify — 50K iterations", json_specs),
+    ("format_spec", "8. Template Format Specifiers (`:06d`, `:04x`, `:.2f`) — 100K iterations", lambda: std_specs("format_spec", runs_py=3)),
+    ("switch_dispatch", "9. Primitive `switch` Dispatch — 2M iterations", lambda: std_specs("switch_dispatch", runs_py=3)),
 ]
 
 

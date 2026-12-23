@@ -532,6 +532,9 @@ impl Monomorphizer {
             ExprKind::Try { expr: inner } => ExprKind::Try {
                 expr: Box::new(self.rewrite_expr(inner, subst, scope)),
             },
+            ExprKind::Await { expr: inner } => ExprKind::Await {
+                expr: Box::new(self.rewrite_expr(inner, subst, scope)),
+            },
             ExprKind::Member { object, property } => ExprKind::Member {
                 object: Box::new(self.rewrite_expr(object, subst, scope)),
                 property: property.clone(),
@@ -561,9 +564,10 @@ impl Monomorphizer {
                     .iter()
                     .map(|p| match p {
                         TemplatePart::Literal(s) => TemplatePart::Literal(s.clone()),
-                        TemplatePart::Expr(e) => {
-                            TemplatePart::Expr(self.rewrite_expr(e, subst, scope))
-                        }
+                        TemplatePart::Expr { expr: e, format } => TemplatePart::Expr {
+                            expr: self.rewrite_expr(e, subst, scope),
+                            format: format.clone(),
+                        },
                     })
                     .collect(),
             ),
@@ -659,6 +663,7 @@ impl Monomorphizer {
             let body = self.rewrite_block(&fd.body, &inner_subst, &mut fn_scope);
             self.generated_fns.push(FunctionDecl {
                 exported: false,
+                is_async: fd.is_async,
                 receiver: None,
                 name: mangled.clone(),
                 type_params: Vec::new(),
@@ -772,11 +777,13 @@ fn mangle_type(ty: &Type) -> String {
         Type::Bool => "bool".to_string(),
         Type::String => "string".to_string(),
         Type::Void => "void".to_string(),
+        Type::Ptr => "ptr".to_string(),
         Type::Error => "Error".to_string(),
         Type::Named(n) => n.clone(),
         Type::Nullable(inner) => format!("opt_{}", mangle_type(inner)),
         Type::Array(inner) => format!("arr_{}", mangle_type(inner)),
         Type::Map(k, v) => format!("map_{}_{}", mangle_type(k), mangle_type(v)),
+        Type::Promise(inner) => format!("promise_{}", mangle_type(inner)),
         _ => "unknown".to_string(),
     }
 }
@@ -788,6 +795,7 @@ fn unmangle_type(s: &str) -> Type {
         "bool" => Type::Bool,
         "string" => Type::String,
         "void" => Type::Void,
+        "ptr" => Type::Ptr,
         "Error" => Type::Error,
         other => Type::Named(other.to_string()),
     }
@@ -803,6 +811,7 @@ fn type_to_expr(ty: &Type, span: Span) -> TypeExpr {
         Type::Bool => TypeKind::Bool,
         Type::String => TypeKind::String,
         Type::Void => TypeKind::Void,
+        Type::Ptr => TypeKind::Ptr,
         Type::Error => TypeKind::Error,
         Type::Named(n) => TypeKind::Named(n.clone()),
         Type::Nullable(inner) => TypeKind::Nullable(Box::new(type_to_expr(inner, span))),
@@ -812,6 +821,7 @@ fn type_to_expr(ty: &Type, span: Span) -> TypeExpr {
             Box::new(type_to_expr(k, span)),
             Box::new(type_to_expr(v, span)),
         ),
+        Type::Promise(inner) => TypeKind::Promise(Box::new(type_to_expr(inner, span))),
         Type::Tuple(elems) => {
             TypeKind::Tuple(elems.iter().map(|e| type_to_expr(e, span)).collect())
         }

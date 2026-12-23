@@ -23,11 +23,14 @@ pub enum TokenKind {
     Const,
     Let,
     Function,
+    Async,
+    Await,
     Test,
     Type,
     Ref,
     Weak,
     Interface,
+    Extern,
     Import,
     Export,
     From,
@@ -40,6 +43,7 @@ pub enum TokenKind {
     Continue,
     Switch,
     Case,
+    Default,
     True,
     False,
     Null,
@@ -53,11 +57,13 @@ pub enum TokenKind {
     Bool,
     StringType,
     Void,
+    Ptr,
     ErrorType,
 
     // Literals & Identifiers
     Ident(String),
     IntLit(i64),
+    IntLitLarge(String),
     FloatLit(f64),
     StringLit(String),
     TemplateStart(String),
@@ -474,7 +480,10 @@ impl<'a> Lexer<'a> {
         if is_float {
             TokenKind::FloatLit(slice.parse().unwrap_or(0.0))
         } else {
-            TokenKind::IntLit(slice.parse().unwrap_or(0))
+            match slice.parse::<i64>() {
+                Ok(v) => TokenKind::IntLit(v),
+                Err(_) => TokenKind::IntLitLarge(slice.to_string()),
+            }
         }
     }
 
@@ -490,11 +499,14 @@ impl<'a> Lexer<'a> {
             "const" => TokenKind::Const,
             "let" => TokenKind::Let,
             "function" => TokenKind::Function,
+            "async" => TokenKind::Async,
+            "await" => TokenKind::Await,
             "test" => TokenKind::Test,
             "type" => TokenKind::Type,
             "ref" => TokenKind::Ref,
             "weak" => TokenKind::Weak,
             "interface" => TokenKind::Interface,
+            "extern" => TokenKind::Extern,
             "import" => TokenKind::Import,
             "export" => TokenKind::Export,
             "from" => TokenKind::From,
@@ -507,6 +519,7 @@ impl<'a> Lexer<'a> {
             "continue" => TokenKind::Continue,
             "switch" => TokenKind::Switch,
             "case" => TokenKind::Case,
+            "default" => TokenKind::Default,
             "true" => TokenKind::True,
             "false" => TokenKind::False,
             "null" => TokenKind::Null,
@@ -518,6 +531,7 @@ impl<'a> Lexer<'a> {
             "bool" => TokenKind::Bool,
             "string" => TokenKind::StringType,
             "void" => TokenKind::Void,
+            "ptr" => TokenKind::Ptr,
             "Error" => TokenKind::ErrorType,
             other => TokenKind::Ident(other.to_string()),
         }
@@ -530,6 +544,7 @@ fn token_triggers_semi(kind: &TokenKind) -> bool {
         kind,
         TokenKind::Ident(_)
             | TokenKind::IntLit(_)
+            | TokenKind::IntLitLarge(_)
             | TokenKind::FloatLit(_)
             | TokenKind::StringLit(_)
             | TokenKind::TemplateEnd(_)

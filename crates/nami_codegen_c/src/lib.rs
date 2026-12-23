@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
 
 mod arc;
+mod async_runtime;
 mod builtin_scan;
 mod expr;
 mod helpers;
@@ -17,11 +18,11 @@ use helpers::*;
 
 use nami_parser::ast::{
     BinaryOp, BindingPattern, Block, ElseBranch, Expr, ExprKind, FunctionDecl, Item, Program, Stmt,
-    SwitchArm, TagValue, TemplatePart, UnaryOp,
+    SwitchArm, SwitchPattern, TagValue, TemplatePart, UnaryOp,
 };
 use nami_types::{
-    InterfaceInfo, InterfaceMethodInfo, Type, block_always_exits, extract_null_check,
-    infer_mutating_methods, resolve_type, stmt_always_exits, type_key,
+    FormatKind, InterfaceInfo, InterfaceMethodInfo, Type, block_always_exits, extract_null_check,
+    infer_mutating_methods, parse_format_spec, resolve_type, stmt_always_exits, type_key,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,28 @@ pub fn emit_c(program: &Program) -> Result<String, CodegenError> {
     let mut cg = CGenerator::new();
     cg.generate(program, false)?;
     Ok(cg.out)
+}
+
+pub fn collect_link_libs(program: &Program) -> Vec<String> {
+    let mut libs = Vec::new();
+    for item in &program.items {
+        if let Item::ExternBlock(eb) = item
+            && let Some(link) = &eb.link
+            && !link.is_empty()
+            && !link.starts_with('-')
+            && link
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+            && !libs.contains(link)
+        {
+            libs.push(link.clone());
+        }
+    }
+    libs
+}
+
+pub fn program_uses_async(program: &Program) -> bool {
+    collect_used_builtins(program).uses_async
 }
 
 pub fn emit_c_tests(program: &Program) -> Result<String, CodegenError> {
@@ -83,6 +106,7 @@ struct CGenerator {
     closure_counter: usize,
     fn_returns: HashMap<String, Type>,
     fn_params: HashMap<String, Vec<Type>>,
+    extern_fns: HashMap<String, (Vec<Type>, Type)>,
     method_returns: HashMap<(String, String), Type>,
     mutating_methods: HashSet<(String, String)>,
     scopes: Vec<HashMap<String, Type>>,
@@ -91,6 +115,7 @@ struct CGenerator {
     loop_continue_labels: Vec<Option<String>>,
     narrowed_non_null: HashSet<String>,
     in_main: bool,
+    uses_async: bool,
     test_mode: bool,
     in_test_fn: bool,
     self_is_ptr: bool,
@@ -116,6 +141,7 @@ impl CGenerator {
             closure_counter: 0,
             fn_returns: HashMap::new(),
             fn_params: HashMap::new(),
+            extern_fns: HashMap::new(),
             method_returns: HashMap::new(),
             mutating_methods: HashSet::new(),
             scopes: Vec::new(),
@@ -124,6 +150,7 @@ impl CGenerator {
             loop_continue_labels: Vec::new(),
             narrowed_non_null: HashSet::new(),
             in_main: false,
+            uses_async: false,
             test_mode: false,
             in_test_fn: false,
             self_is_ptr: false,
@@ -184,6 +211,17 @@ impl CGenerator {
         self.fn_returns.insert(
             "httpPost".to_string(),
             Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
+        );
+        self.fn_returns.insert(
+            "sleepAsync".to_string(),
+            Type::Promise(Box::new(Type::Void)),
+        );
+        self.fn_returns.insert(
+            "readFileAsync".to_string(),
+            Type::Promise(Box::new(Type::Tuple(vec![
+                Type::String,
+                Type::Nullable(Box::new(Type::Error)),
+            ]))),
         );
         self.ref_types.insert("JsonValue".to_string());
         self.structs.insert(
@@ -281,6 +319,20 @@ impl CGenerator {
                             variants,
                         },
                     );
+                }
+                Item::ExternBlock(eb) => {
+                    for ext in &eb.functions {
+                        let params: Vec<Type> =
+                            ext.params.iter().map(|p| resolve_type(&p.ty)).collect();
+                        let ret = ext
+                            .return_type
+                            .as_ref()
+                            .map(resolve_type)
+                            .unwrap_or(Type::Void);
+                        self.fn_returns.insert(ext.name.clone(), ret.clone());
+                        self.fn_params.insert(ext.name.clone(), params.clone());
+                        self.extern_fns.insert(ext.name.clone(), (params, ret));
+                    }
                 }
                 Item::TypeDecl(td) => {
                     let mut fields = Vec::with_capacity(td.fields.len());
@@ -386,6 +438,13 @@ impl CGenerator {
         if used.http {
             writeln!(self.out, "#ifndef _POSIX_C_SOURCE").unwrap();
             writeln!(self.out, "#define _POSIX_C_SOURCE 200809L").unwrap();
+            writeln!(self.out, "#endif").unwrap();
+        }
+        if used.uses_async {
+            writeln!(self.out, "#ifndef _WIN32").unwrap();
+            writeln!(self.out, "#ifndef _POSIX_C_SOURCE").unwrap();
+            writeln!(self.out, "#define _POSIX_C_SOURCE 200809L").unwrap();
+            writeln!(self.out, "#endif").unwrap();
             writeln!(self.out, "#endif").unwrap();
         }
         writeln!(self.out, "#include <ctype.h>").unwrap();
@@ -507,12 +566,128 @@ impl CGenerator {
             "typedef struct {{ bool has_value; nami_error_t value; }} nami_opt_error_t;"
         )
         .unwrap();
+        writeln!(
+            self.out,
+            "typedef struct {{ bool has_value; void* value; }} nami_opt_ptr_t;"
+        )
+        .unwrap();
+
+        // Emit `extern "C"` headers and safe ABI wrapper shims.
+        if !self.extern_fns.is_empty() {
+            let mut seen_headers = HashSet::new();
+            for item in &program.items {
+                if let Item::ExternBlock(eb) = item
+                    && let Some(hdr) = &eb.header
+                    && seen_headers.insert(hdr.clone())
+                {
+                    let include_line = if hdr.contains('/') {
+                        format!("#include \"{hdr}\"")
+                    } else {
+                        format!("#include <{hdr}>")
+                    };
+                    writeln!(self.out, "{include_line}").unwrap();
+                }
+            }
+            writeln!(self.out).unwrap();
+            writeln!(
+                self.out,
+                "static inline nami_str_t nami_ext_cstr_copy(const char* s) {{"
+            )
+            .unwrap();
+            writeln!(self.out, "    if (!s) return nami_str_lit(\"\");").unwrap();
+            writeln!(self.out, "    size_t n = strlen(s);").unwrap();
+            writeln!(
+                self.out,
+                "    char* buf = NULL; nami_str_t res = nami_str_alloc(n + 1, &buf);"
+            )
+            .unwrap();
+            writeln!(self.out, "    if (buf) memcpy(buf, s, n + 1);").unwrap();
+            writeln!(self.out, "    return res;").unwrap();
+            writeln!(self.out, "}}").unwrap();
+            writeln!(
+                self.out,
+                "static inline nami_opt_string_t nami_ext_cstr_copy_opt(const char* s) {{"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "    if (!s) return (nami_opt_string_t){{ .has_value = false }};"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "    return (nami_opt_string_t){{ .has_value = true, .value = nami_ext_cstr_copy(s) }};"
+            )
+            .unwrap();
+            writeln!(self.out, "}}").unwrap();
+
+            for item in &program.items {
+                let Item::ExternBlock(eb) = item else {
+                    continue;
+                };
+                for ext in &eb.functions {
+                    let ret = ext
+                        .return_type
+                        .as_ref()
+                        .map(resolve_type)
+                        .unwrap_or(Type::Void);
+                    let ret_c = c_type_name(&ret)?;
+                    let mut sig_params = Vec::with_capacity(ext.params.len());
+                    let mut call_args = Vec::with_capacity(ext.params.len());
+                    for (i, p) in ext.params.iter().enumerate() {
+                        let pty = resolve_type(&p.ty);
+                        let pty_c = c_type_name(&pty)?;
+                        let pname = format!("_ep{i}");
+                        sig_params.push(format!("{pty_c} {pname}"));
+                        match pty {
+                            Type::String => call_args.push(format!("{pname}.ptr")),
+                            Type::Nullable(inner) if *inner == Type::Ptr => {
+                                call_args
+                                    .push(format!("({pname}.has_value ? {pname}.value : NULL)"));
+                            }
+                            _ => call_args.push(pname),
+                        }
+                    }
+                    let call_expr = format!("{}({})", ext.name, call_args.join(", "));
+                    writeln!(
+                        self.out,
+                        "static inline {ret_c} nami_ext_{}({}) {{",
+                        ext.name,
+                        sig_params.join(", ")
+                    )
+                    .unwrap();
+                    match &ret {
+                        Type::Void => writeln!(self.out, "    {call_expr};").unwrap(),
+                        Type::String => {
+                            writeln!(self.out, "    return nami_ext_cstr_copy({call_expr});")
+                                .unwrap();
+                        }
+                        Type::Nullable(inner) if **inner == Type::String => {
+                            writeln!(self.out, "    return nami_ext_cstr_copy_opt({call_expr});")
+                                .unwrap();
+                        }
+                        Type::Nullable(inner) if **inner == Type::Ptr => {
+                            writeln!(self.out, "    void* _er = {call_expr};").unwrap();
+                            writeln!(
+                                self.out,
+                                "    return (nami_opt_ptr_t){{ .has_value = (_er != NULL), .value = _er }};"
+                            )
+                            .unwrap();
+                        }
+                        _ => writeln!(self.out, "    return {call_expr};").unwrap(),
+                    }
+                    writeln!(self.out, "}}").unwrap();
+                }
+            }
+            writeln!(self.out).unwrap();
+        }
 
         // Emit runtime helpers only when actually referenced by the AST
-        let uses_read_file = used.read_file;
+        let uses_read_file = used.read_file || used.uses_async;
         let uses_write_file = used.write_file;
         let uses_args = used.args;
         let uses_split = used.split;
+        self.uses_async = used.uses_async;
         let uses_json = used.json;
         let uses_env = used.env;
         let uses_file_exists = used.file_exists;
@@ -940,6 +1115,30 @@ impl CGenerator {
             self.emit_map_runtime_helpers(map_name, key_ty, val_ty)?;
         }
         // Phase 4: emit recursive retain/release helpers for error, tuples, structs, unions, and optionals
+        if used.uses_async {
+            writeln!(self.out, "{}", async_runtime::ASYNC_RUNTIME_C).unwrap();
+            let mut emitted_promises: BTreeSet<String> = BTreeSet::new();
+            emitted_promises.insert("nami_promise_void_t".to_string());
+            emitted_promises.insert("nami_promise_tuple_string_opt_error_t".to_string());
+            for item in &program.items {
+                if let Item::Function(func) = item
+                    && let Some(rt) = &func.return_type
+                    && let Type::Promise(inner) = resolve_type(rt)
+                {
+                    let pty = Type::Promise(inner.clone());
+                    let pname = c_type_name(&pty)?;
+                    if emitted_promises.insert(pname.clone()) {
+                        let inner_c = c_type_name(&inner)?;
+                        writeln!(
+                            self.out,
+                            "typedef struct {{ nami_async_job_t* job; int resolved; {inner_c} value; }} {pname};"
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            writeln!(self.out).unwrap();
+        }
         if uses_http {
             self.out.push_str(http_runtime::HTTP_RUNTIME_C);
         }
@@ -1063,6 +1262,99 @@ impl CGenerator {
         writeln!(self.out, "    return res;").unwrap();
         writeln!(self.out, "}}").unwrap();
         writeln!(self.out).unwrap();
+
+        // Format helpers for template string specifiers (`${expr:spec}`).
+        if used.fmt_spec {
+            writeln!(self.out, "static nami_str_t nami_fmt_int(int64_t v, int base, int upper, int width, int zero_pad, int bit_width) {{").unwrap();
+            writeln!(self.out, "    char raw[72];").unwrap();
+            writeln!(self.out, "    int rlen = 0;").unwrap();
+            writeln!(self.out, "    int is_neg = 0;").unwrap();
+            writeln!(self.out, "    uint64_t uval = 0;").unwrap();
+            writeln!(self.out, "    if (base == 10) {{").unwrap();
+            writeln!(self.out, "        is_neg = (v < 0);").unwrap();
+            writeln!(
+                self.out,
+                "        uval = is_neg ? ((uint64_t)0 - (uint64_t)v) : (uint64_t)v;"
+            )
+            .unwrap();
+            writeln!(self.out, "    }} else {{").unwrap();
+            writeln!(self.out, "        uint64_t mask = (bit_width == 8) ? UINT64_C(0xFF) : (bit_width == 32) ? UINT64_C(0xFFFFFFFF) : ~UINT64_C(0);").unwrap();
+            writeln!(self.out, "        uval = ((uint64_t)v) & mask;").unwrap();
+            writeln!(self.out, "    }}").unwrap();
+            writeln!(
+                self.out,
+                "    const char* digits = upper ? \"0123456789ABCDEF\" : \"0123456789abcdef\";"
+            )
+            .unwrap();
+            writeln!(self.out, "    do {{").unwrap();
+            writeln!(
+                self.out,
+                "        raw[rlen++] = digits[uval % (uint64_t)base];"
+            )
+            .unwrap();
+            writeln!(self.out, "        uval /= (uint64_t)base;").unwrap();
+            writeln!(self.out, "    }} while (uval != 0);").unwrap();
+            writeln!(self.out, "    int content_len = rlen + (is_neg ? 1 : 0);").unwrap();
+            writeln!(
+                self.out,
+                "    int pad = (width > content_len) ? (width - content_len) : 0;"
+            )
+            .unwrap();
+            writeln!(self.out, "    int total = content_len + pad;").unwrap();
+            writeln!(
+                self.out,
+                "    char* buf = NULL; nami_str_t res = nami_str_alloc((size_t)total + 1, &buf);"
+            )
+            .unwrap();
+            writeln!(self.out, "    if (!buf) return res;").unwrap();
+            writeln!(self.out, "    int p = 0;").unwrap();
+            writeln!(self.out, "    if (zero_pad) {{").unwrap();
+            writeln!(self.out, "        if (is_neg) buf[p++] = '-';").unwrap();
+            writeln!(
+                self.out,
+                "        for (int i = 0; i < pad; i++) buf[p++] = '0';"
+            )
+            .unwrap();
+            writeln!(self.out, "    }} else {{").unwrap();
+            writeln!(
+                self.out,
+                "        for (int i = 0; i < pad; i++) buf[p++] = ' ';"
+            )
+            .unwrap();
+            writeln!(self.out, "        if (is_neg) buf[p++] = '-';").unwrap();
+            writeln!(self.out, "    }}").unwrap();
+            writeln!(
+                self.out,
+                "    for (int i = rlen - 1; i >= 0; i--) buf[p++] = raw[i];"
+            )
+            .unwrap();
+            writeln!(self.out, "    buf[p] = '\\0';").unwrap();
+            writeln!(self.out, "    return res;").unwrap();
+            writeln!(self.out, "}}").unwrap();
+            writeln!(self.out).unwrap();
+
+            writeln!(self.out, "static nami_str_t nami_fmt_float(double v, int width, int precision, int zero_pad) {{").unwrap();
+            writeln!(self.out, "    char fmt[24];").unwrap();
+            writeln!(self.out, "    if (width > 0 && zero_pad) snprintf(fmt, sizeof(fmt), \"%%0%d.%df\", width, precision);").unwrap();
+            writeln!(self.out, "    else if (width > 0) snprintf(fmt, sizeof(fmt), \"%%%d.%df\", width, precision);").unwrap();
+            writeln!(
+                self.out,
+                "    else snprintf(fmt, sizeof(fmt), \"%%.%df\", precision);"
+            )
+            .unwrap();
+            writeln!(self.out, "    int len = snprintf(NULL, 0, fmt, v);").unwrap();
+            writeln!(self.out, "    if (len < 0) return nami_str_lit(\"\");").unwrap();
+            writeln!(
+                self.out,
+                "    char* buf = NULL; nami_str_t res = nami_str_alloc((size_t)len + 1, &buf);"
+            )
+            .unwrap();
+            writeln!(self.out, "    if (!buf) return res;").unwrap();
+            writeln!(self.out, "    snprintf(buf, (size_t)len + 1, fmt, v);").unwrap();
+            writeln!(self.out, "    return res;").unwrap();
+            writeln!(self.out, "}}").unwrap();
+            writeln!(self.out).unwrap();
+        }
 
         if uses_read_file {
             writeln!(
@@ -1259,6 +1551,9 @@ impl CGenerator {
                 "    printf(\"\\n%d passed, %d failed\\n\", _passed, _failed);"
             )
             .unwrap();
+            if used.uses_async {
+                writeln!(self.out, "    nami_async_shutdown();").unwrap();
+            }
             writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
             writeln!(
                 self.out,

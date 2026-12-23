@@ -775,3 +775,245 @@ function main(): void {
     let program = parse(src).unwrap();
     assert!(check(&program).is_ok(), "{:?}", check(&program));
 }
+
+#[test]
+fn validates_template_format_specifiers() {
+    let ok = r#"
+function main(): void {
+  const pi: float = 3.14159
+  const f: f32 = 1.5
+  const n: int = 7
+  const i: i32 = 42
+  const b: u8 = 255
+  println(`${pi:.2f} ${pi:8.2f} ${pi:08.2f} ${f:.0f}`)
+  println(`${n:d} ${n:04d} ${n:4d} ${n:x} ${n:X} ${n:08x} ${n:b} ${n:08b} ${n:o}`)
+  println(`${i:04x} ${b:08b}`)
+}
+"#;
+    let program = parse(ok).unwrap();
+    assert!(check(&program).is_ok(), "{:?}", check(&program));
+
+    for bad_spec in [
+        ".f", "0d", "00d", "-4d", "+d", "999f", "65d", ".2z", "foo", " 04d", "04d ",
+    ] {
+        assert!(
+            parse_format_spec(bad_spec).is_err(),
+            "expected spec `{bad_spec}` to fail"
+        );
+    }
+
+    // Type mismatches
+    let bad_float_on_int = "function f(n: int): string { return `${n:.2f}` }";
+    assert!(check(&parse(bad_float_on_int).unwrap()).is_err());
+
+    let bad_int_on_float = "function f(x: float): string { return `${x:x}` }";
+    assert!(check(&parse(bad_int_on_float).unwrap()).is_err());
+
+    let bad_on_string = "function f(s: string): string { return `${s:04d}` }";
+    assert!(check(&parse(bad_on_string).unwrap()).is_err());
+}
+
+#[test]
+fn validates_primitive_and_default_switch_rules() {
+    // Valid int switch with default
+    let ok_int = r#"
+function f(x: int): string {
+  return switch (x) {
+    case 1 => "one"
+    case -1 => "neg"
+    default => "other"
+  }
+}
+"#;
+    assert!(check(&parse(ok_int).unwrap()).is_ok());
+
+    // Default-only switch is allowed
+    let ok_default_only = r#"
+function f(x: int): int {
+  return switch (x) {
+    default => 42
+  }
+}
+"#;
+    assert!(check(&parse(ok_default_only).unwrap()).is_ok());
+
+    // Missing default on int / string fails
+    assert!(
+        check(&parse("function f(x: int): int { return switch (x) { case 1 => 1 } }").unwrap())
+            .is_err()
+    );
+    assert!(
+        check(
+            &parse("function f(s: string): int { return switch (s) { case \"a\" => 1 } }").unwrap()
+        )
+        .is_err()
+    );
+
+    // Bool switch rules
+    let ok_bool =
+        "function f(b: bool): int { return switch (b) { case true => 1; case false => 0 } }";
+    assert!(check(&parse(ok_bool).unwrap()).is_ok());
+    let ok_bool_def =
+        "function f(b: bool): int { return switch (b) { case true => 1; default => 0 } }";
+    assert!(check(&parse(ok_bool_def).unwrap()).is_ok());
+    let bad_bool_missing = "function f(b: bool): int { return switch (b) { case true => 1 } }";
+    assert!(check(&parse(bad_bool_missing).unwrap()).is_err());
+    let bad_bool_unreachable = "function f(b: bool): int { return switch (b) { case true => 1; case false => 0; default => 2 } }";
+    assert!(check(&parse(bad_bool_unreachable).unwrap()).is_err());
+
+    // Union switch with unreachable default fails
+    let bad_union_unreachable = r#"
+type Res =
+  | { ok: true, value: int }
+  | { ok: false, error: string }
+function f(r: Res): int {
+  return switch (r) {
+    case { ok: true, value } => value
+    case { ok: false, error } => 0
+    default => -1
+  }
+}
+"#;
+    assert!(check(&parse(bad_union_unreachable).unwrap()).is_err());
+
+    // Union switch with subset + default passes
+    let ok_union_def = r#"
+type Res =
+  | { ok: true, value: int }
+  | { ok: false, error: string }
+function f(r: Res): int {
+  return switch (r) {
+    case { ok: true, value } => value
+    default => 0
+  }
+}
+"#;
+    assert!(check(&parse(ok_union_def).unwrap()).is_ok());
+
+    // Duplicate after -0 normalization fails
+    let bad_dup_zero =
+        "function f(x: int): int { return switch (x) { case 0 => 0; case -0 => 1; default => 2 } }";
+    assert!(check(&parse(bad_dup_zero).unwrap()).is_err());
+
+    // u8 range checks
+    let bad_u8_neg = "function f(x: u8): int { return switch (x) { case -1 => 0; default => 1 } }";
+    assert!(check(&parse(bad_u8_neg).unwrap()).is_err());
+    let bad_u8_high =
+        "function f(x: u8): int { return switch (x) { case 256 => 0; default => 1 } }";
+    assert!(check(&parse(bad_u8_high).unwrap()).is_err());
+}
+
+#[test]
+fn validates_extern_c_signatures_and_ptr_narrowing() {
+    let ok = r#"
+extern "C" {
+  header: "math.h"
+  link: "m"
+  function sqrt(x: float): float
+  function make_box(v: int): ptr?
+  function read_box(p: ptr): int
+  function greet_c(who: string): string
+  function maybe_msg(flag: int): string?
+}
+
+function main(): void {
+  const r = sqrt(16.0)
+  println(r)
+  const p = make_box(42)
+  if (p != null) {
+    println(read_box(p))
+  }
+  println(greet_c("Nami"))
+  const m = maybe_msg(0)
+  if (m != null) {
+    println(m)
+  }
+}
+"#;
+    let program = parse(ok).unwrap();
+    assert!(check(&program).is_ok(), "{:?}", check(&program));
+
+    // Passing `ptr?` to `ptr` without null check fails
+    let bad_ptr_uncheck = r#"
+extern "C" {
+  function make_box(v: int): ptr?
+  function read_box(p: ptr): int
+}
+function main(): void {
+  const p = make_box(1)
+  println(read_box(p))
+}
+"#;
+    assert!(check(&parse(bad_ptr_uncheck).unwrap()).is_err());
+
+    // Unsupported param type (`int[]`, `string?`) fails
+    assert!(check(&parse("extern \"C\" function f(a: int[]): void").unwrap()).is_err());
+    assert!(check(&parse("extern \"C\" function f(s: string?): void").unwrap()).is_err());
+
+    // Duplicate extern function fails
+    let dup = r#"
+extern "C" function foo(): void
+extern "C" function foo(): void
+"#;
+    assert!(check(&parse(dup).unwrap()).is_err());
+
+    // Arithmetic on `ptr` fails
+    let ptr_arith = r#"
+extern "C" function make_box(v: int): ptr
+function main(): void {
+  const p = make_box(1)
+  const q = p + 1
+}
+"#;
+    assert!(check(&parse(ptr_arith).unwrap()).is_err());
+}
+
+#[test]
+fn validates_async_await_and_promise_types() {
+    let ok = r#"
+async function fetchNum(): Promise<int> {
+  return 42
+}
+
+async function main(): Promise<void> {
+  const n = await fetchNum()
+  println(n)
+  await sleepAsync(1)
+  const [data, err] = await readFileAsync("README.md")
+  if (err != null) {
+    println(err.message)
+    return
+  }
+  println(data)
+}
+"#;
+    let program = parse(ok).unwrap();
+    assert!(check(&program).is_ok(), "{:?}", check(&program));
+
+    // `await` outside async function fails
+    let bad_sync = r#"
+async function fetchNum(): Promise<int> { return 1 }
+function main(): void {
+  const x = await fetchNum()
+}
+"#;
+    assert!(check(&parse(bad_sync).unwrap()).is_err());
+
+    // `await` on non-Promise fails
+    let bad_operand = "async function main(): Promise<void> { const x = await 42 }";
+    assert!(check(&parse(bad_operand).unwrap()).is_err());
+
+    // Passing Promise<int> where int expected fails
+    let bad_unawaited = r#"
+async function fetchNum(): Promise<int> { return 1 }
+function takeInt(n: int): void { println(n) }
+async function main(): Promise<void> {
+  takeInt(fetchNum())
+}
+"#;
+    assert!(check(&parse(bad_unawaited).unwrap()).is_err());
+
+    // async function without Promise<T> return annotation fails
+    let bad_ret = "async function f(): int { return 1 }";
+    assert!(check(&parse(bad_ret).unwrap()).is_err());
+}

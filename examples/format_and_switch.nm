@@ -1,0 +1,28 @@
+function classifyStatus(code: int): string {
+  return switch (code) {
+    case 200 => "OK"
+    case 404 => "Not Found"
+    case -1 => "Connection Error"
+    case -9223372036854775808 => "INT64_MIN"
+    default => "Other"
+  }
+}
+
+function classifyTag(tag: string): string {
+  return switch (tag) {
+    case "prod" => "production"
+    case "dev" => "development"
+    default => `custom:${tag}`
+  }
+}
+
+function main(): void {
+  const pi = 3.14159
+  const id = 7
+  const byte: u8 = toU8(255)
+  const negI32: i32 = toI32(-1)
+  println(`pi=${pi:.2f} pad=${3.5:07.2f}`)
+  println(`id=${id:04d} bin=${5:08b} hex=${byte:02x} i32=${negI32:x}`)
+  println(`${classifyStatus(200)} | ${classifyStatus(-1)} | ${classifyStatus(-9223372036854775808)}`)
+  println(`${classifyTag("prod")} | ${classifyTag("staging")}`)
+}

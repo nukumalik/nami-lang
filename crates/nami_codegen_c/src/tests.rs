@@ -873,3 +873,456 @@ function main(): void {
     assert_eq!(stdout, "42\n10\nhi-nami\n42\n17\n");
     assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
 }
+
+#[test]
+fn format_specifiers_run_ub_free_with_zero_leaks() {
+    let src = r#"
+function main(): void {
+  const pi = 3.14159
+  println(`pi=${pi:.2f} z=${3.5:07.2f}`)
+  const n = 7
+  const neg = -7
+  println(`id=${n:04d} w=${n:4d} neg=${neg:04d}`)
+  println(`hex=${255:x} HEX=${255:04X} oct=${8:o} bin=${5:08b}`)
+
+  const b: u8 = toU8(255)
+  const i32neg: i32 = toI32(-1)
+  const i64neg: int = -1
+  println(`twos u8=${b:x} i32=${i32neg:x} i64=${i64neg:x}`)
+
+  const min: int = -9223372036854775808
+  println(`min=${min:d} minx=${min:x} mino=${min:o}`)
+
+  const huge = 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0
+  const hugeStr = `${huge:.2f}`
+  println(`hugelen=${hugeStr.length}`)
+  const negZero = -0.0
+  println(`nz=${negZero:.2f}`)
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_b1_fmt_{pid}.c");
+    let bin_path = format!("/tmp/nami_b1_fmt_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for format specs:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stdout,
+        "pi=3.14 z=0003.50\nid=0007 w=   7 neg=-007\nhex=ff HEX=00FF oct=10 bin=00000101\ntwos u8=ff i32=ffffffff i64=ffffffffffffffff\nmin=-9223372036854775808 minx=8000000000000000 mino=1000000000000000000000\nhugelen=104\nnz=-0.00\n"
+    );
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn primitive_and_default_switch_run_with_zero_leaks() {
+    let src = r#"
+type Res =
+  | { ok: true, value: string }
+  | { ok: false, error: string }
+
+function classifyCode(code: int): string {
+  return switch (code) {
+    case 200 => "ok"
+    case -1 => "err"
+    case -9223372036854775808 => "min"
+    default => "other"
+  }
+}
+
+function classifyWord(s: string): string {
+  return switch (s) {
+    case "halo\n" => "newline"
+    case "日本語" => "utf8"
+    default => `other:${s}`
+  }
+}
+
+function onlyDefault(x: int): int {
+  return switch (x) {
+    default => 99
+  }
+}
+
+function handlePartial(r: Res): string {
+  return switch (r) {
+    case { ok: true, value } => `ok:${value}`
+    default => "fallback"
+  }
+}
+
+function makeWord(prefix: string): string {
+  return `${prefix}日本語`
+}
+
+function main(): void {
+  println(classifyCode(200))
+  println(classifyCode(-1))
+  println(classifyCode(-9223372036854775808))
+  println(classifyCode(404))
+  println(classifyWord("halo\n"))
+  const w1 = makeWord("")
+  println(classifyWord(w1))
+  const w2 = makeWord("x")
+  println(classifyWord(w2))
+  println(onlyDefault(123))
+  const r: Res = { ok: false, error: "boom" }
+  println(handlePartial(r))
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_b1_sw_{pid}.c");
+    let bin_path = format!("/tmp/nami_b1_sw_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for switch:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stdout,
+        "ok\nerr\nmin\nother\nnewline\nutf8\nother:x日本語\n99\nfallback\n"
+    );
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn extern_c_links_libm_and_runs_cleanly() {
+    let src = r#"
+extern "C" {
+  header: "math.h"
+  link: "m"
+  function sqrt(x: float): float
+  function hypot(x: float, y: float): float
+}
+
+function main(): void {
+  println(`${sqrt(16.0):.2f} ${hypot(3.0, 4.0):.2f}`)
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    assert_eq!(collect_link_libs(&program), vec!["m".to_string()]);
+    let c = emit_c(&program).unwrap();
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_ext_math_{pid}.c");
+    let bin_path = format!("/tmp/nami_ext_math_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+            "-lm",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for extern math:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "4.00 5.00\n");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn extern_c_string_and_ptr_bridge_has_zero_leaks() {
+    let pid = std::process::id();
+    let helper_h = format!("/tmp/nami_ext_helper_{pid}.h");
+    let helper_c = format!("/tmp/nami_ext_helper_{pid}.c");
+    let main_c = format!("/tmp/nami_ext_bridge_{pid}.c");
+    let bin_path = format!("/tmp/nami_ext_bridge_{pid}");
+
+    std::fs::write(
+        &helper_h,
+        r#"
+#include <stdint.h>
+const char* greet_c(const char* who);
+const char* maybe_msg(int flag);
+void* make_box(int64_t v);
+int64_t read_box(void* p);
+void free_box(void* p);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &helper_c,
+        r#"
+#include <stdlib.h>
+#include <stdint.h>
+const char* greet_c(const char* who) { return who ? who : "anon"; }
+const char* maybe_msg(int flag) { return flag ? "hello" : NULL; }
+void* make_box(int64_t v) {
+    int64_t* p = (int64_t*)malloc(sizeof(int64_t));
+    if (p) *p = v;
+    return p;
+}
+int64_t read_box(void* p) { return p ? *(int64_t*)p : -1; }
+void free_box(void* p) { free(p); }
+"#,
+    )
+    .unwrap();
+
+    let src = r#"
+extern "C" {
+  function greet_c(who: string): string
+  function maybe_msg(flag: i32): string?
+  function make_box(v: int): ptr?
+  function read_box(p: ptr): int
+  function free_box(p: ptr): void
+}
+
+function main(): void {
+  const g = greet_c("Nami")
+  println(g)
+  const m0 = maybe_msg(toI32(0))
+  if (m0 == null) {
+    println("m0=null")
+  }
+  const m1 = maybe_msg(toI32(1))
+  if (m1 != null) {
+    println(`m1=${m1}`)
+  }
+  const b = make_box(42)
+  if (b != null) {
+    println(`box=${read_box(b)}`)
+    free_box(b)
+  }
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let mut c = emit_c(&program).unwrap();
+    c = format!("#include \"{helper_h}\"\n{c}");
+    std::fs::write(&main_c, &c).unwrap();
+
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &main_c,
+            &helper_c,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for extern bridge:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&helper_h);
+    let _ = std::fs::remove_file(&helper_c);
+    let _ = std::fs::remove_file(&main_c);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "Nami\nm0=null\nm1=hello\nbox=42\n");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn async_await_concurrent_worker_pool_has_zero_leaks() {
+    let pid = std::process::id();
+    let f1 = format!("/tmp/nami_async_f1_{pid}.txt");
+    let f2 = format!("/tmp/nami_async_f2_{pid}.txt");
+    std::fs::write(&f1, "hello-1").unwrap();
+    std::fs::write(&f2, "hello-2").unwrap();
+
+    let src = format!(
+        r#"
+async function addAsync(a: int, b: int): Promise<int> {{
+  return a + b
+}}
+
+async function main(): Promise<void> {{
+  const sum = await addAsync(20, 22)
+  println(sum)
+  const s = sleepAsync(5)
+  const p1 = readFileAsync("{f1}")
+  const p2 = readFileAsync("{f2}")
+  const _unawaited = sleepAsync(1)
+  await s
+  await s
+  const [c1, e1] = await p1
+  if (e1 != null) {{
+    println("err1")
+    return
+  }}
+  const [c1b, e1b] = await p1
+  if (e1b != null) {{
+    println("err1b")
+    return
+  }}
+  const [c2, e2] = await p2
+  if (e2 != null) {{
+    println("err2")
+    return
+  }}
+  println(`${{c1}}|${{c1b}}|${{c2}}`)
+}}
+"#
+    );
+    let program = parse(&src).unwrap();
+    check(&program).unwrap();
+    assert!(program_uses_async(&program));
+    let c = emit_c(&program).unwrap();
+
+    let c_path = format!("/tmp/nami_async_test_{pid}.c");
+    let bin_path = format!("/tmp/nami_async_test_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            &c_path,
+            "-o",
+            &bin_path,
+            "-lpthread",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for async:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&f1);
+    let _ = std::fs::remove_file(&f2);
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "42\nhello-1|hello-1|hello-2\n");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+#[test]
+fn arc_last_use_move_elides_redundant_retain_and_release() {
+    let src = r#"
+function movedOnly(name: string): void {
+  const a = `hello ${name}`
+  const b = a
+  println(b)
+}
+
+function stillUsed(name: string): void {
+  const x = `hi ${name}`
+  const y = x
+  println(x)
+  println(y)
+}
+
+function main(): void {
+  movedOnly("Nami")
+  stillUsed("World")
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+
+    // `movedOnly` should move `a` into `b` without retaining/releasing `a`.
+    let moved_fn = c
+        .split("void nami_fn_movedOnly(nami_str_t name) {")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("movedOnly body");
+    assert!(
+        !moved_fn.contains("nami_str_retain(a)"),
+        "expected retain elision in movedOnly:\n{moved_fn}"
+    );
+    assert!(
+        !moved_fn.contains("nami_str_release(a)"),
+        "expected release elision in movedOnly:\n{moved_fn}"
+    );
+    assert!(
+        moved_fn.contains("nami_str_release(b)"),
+        "expected release(b) in movedOnly:\n{moved_fn}"
+    );
+
+    // `stillUsed` MUST retain `x` because `x` is printed after `const y = x`.
+    let used_fn = c
+        .split("void nami_fn_stillUsed(nami_str_t name) {")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("stillUsed body");
+    assert!(
+        used_fn.contains("nami_str_retain(x)"),
+        "expected retain preserved in stillUsed:\n{used_fn}"
+    );
+
+    let pid = std::process::id();
+    let c_path = format!("/tmp/nami_move_elide_{pid}.c");
+    let bin_path = format!("/tmp/nami_move_elide_{pid}");
+    std::fs::write(&c_path, &c).unwrap();
+    let status = std::process::Command::new("cc")
+        .args([
+            "-O2",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            "-fsanitize=address,undefined",
+            &c_path,
+            "-o",
+            &bin_path,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc failed for move elision:\n{c}");
+    let out = std::process::Command::new(&bin_path).output().unwrap();
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "hello Nami\nhi World\nhi World\n");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}

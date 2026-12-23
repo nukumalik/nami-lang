@@ -17,6 +17,10 @@ Nami provides a small built-in standard library implemented directly in pure ISO
 | `removeFile` | `removeFile(path: string): [bool, Error?]` | Deletes a file at `path` |
 | `parseJSON` | `parseJSON(src: string): [JsonValue, Error?]` | Parses a JSON string into an ARC-managed recursive `JsonValue` |
 | `toJSON` | `toJSON(val: JsonValue): string` | Serializes a `JsonValue` into compact escaped JSON |
+| `httpGet` | `httpGet(url: string): [string, Error?]` | Performs an HTTP/HTTPS GET request |
+| `httpPost` | `httpPost(url: string, body: string, contentType: string): [string, Error?]` | Performs an HTTP/HTTPS POST request |
+| `sleepAsync` | `sleepAsync(ms: int): Promise<void>` | Sleeps asynchronously on the background worker pool |
+| `readFileAsync` | `readFileAsync(path: string): Promise<[string, Error?]>` | Reads a file asynchronously on the background worker pool |
 
 ## `JsonValue` Methods & Properties
 

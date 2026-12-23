@@ -41,7 +41,10 @@
               "end": "\\}",
               "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.nami" } },
               "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.nami" } },
-              "patterns": [{ "include": "$self" }]
+              "patterns": [
+                { "name": "constant.other.format-spec.nami", "match": ":[0-9.a-zA-Z]+(?=\\})" },
+                { "include": "$self" }
+              ]
             }
           ]
         }
@@ -51,11 +54,11 @@
       "patterns": [
         {
           "name": "keyword.control.nami",
-          "match": "\\b(if|else|for|of|while|break|continue|return|switch|case|import|export|from|test)\\b"
+          "match": "\\b(if|else|for|of|while|break|continue|return|switch|case|default|await|import|export|from|test)\\b"
         },
         {
           "name": "keyword.declaration.nami",
-          "match": "\\b(const|let|function|type|ref|weak|interface)\\b"
+          "match": "\\b(const|let|function|async|extern|type|ref|weak|interface)\\b"
         }
       ]
     },
@@ -63,7 +66,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.nami",
-          "match": "\\b(int|float|bool|string|void|Error|Map|JsonValue)\\b"
+          "match": "\\b(int|i32|u8|float|f32|bool|string|void|ptr|Error|Map|Promise|JsonValue)\\b"
         },
         {
           "name": "entity.name.type.nami",

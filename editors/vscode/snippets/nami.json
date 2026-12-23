@@ -45,5 +45,35 @@
       "}"
     ],
     "description": "Go-style error guard with flow narrowing"
+  },
+  "Async Function": {
+    "prefix": "asyncfn",
+    "body": [
+      "async function ${1:name}(${2:params}): Promise<${3:void}> {",
+      "  $0",
+      "}"
+    ],
+    "description": "Nami async function returning Promise<T>"
+  },
+  "Extern C Block": {
+    "prefix": "externc",
+    "body": [
+      "extern \"C\" {",
+      "  header: \"${1:math.h}\"",
+      "  link: \"${2:m}\"",
+      "  function ${3:sqrt}(${4:x: float}): ${5:float}",
+      "}"
+    ],
+    "description": "Nami extern \"C\" FFI block"
+  },
+  "Switch Expression": {
+    "prefix": "switch",
+    "body": [
+      "switch (${1:value}) {",
+      "  case ${2:1} => ${3:\"one\"}",
+      "  default => ${4:\"other\"}",
+      "}"
+    ],
+    "description": "Exhaustive Nami switch expression with default arm"
   }
 }
