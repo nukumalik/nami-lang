@@ -1438,3 +1438,85 @@ function main(): void {
     assert!(c.contains("nami_fn_clamp("), "expected user nami_fn_clamp:\n{c}");
     assert!(c.contains("nami_fn_abs("), "expected user nami_fn_abs:\n{c}");
 }
+
+#[test]
+fn std_fs_dir_and_file_ops() {
+    let base = format!("/tmp/nami_fs_test_{}", std::process::id());
+    let src = format!(
+        r#"
+import {{ println }} from "std/io"
+import {{ mkdir, writeFile, appendFile, readFile, readDir, rename, isDir, isFile, removeFile }} from "std/fs"
+import {{ join }} from "std/path"
+function main(): void {{
+  const dir = "{base}"
+  const [mok, merr] = mkdir(dir)
+  if (merr == null) {{ println(mok) }}
+  const [dup, derr] = mkdir(dir)
+  if (derr != null) {{
+    println("eexist")
+  }} else {{
+    println(dup)
+  }}
+  println(isDir(dir))
+  const f1 = join(dir, "a.txt")
+  const [w1, werr1] = writeFile(f1, "hello")
+  const [a1, aerr1] = appendFile(f1, " world")
+  println(isFile(f1))
+  const [content, rerr] = readFile(f1)
+  if (rerr == null) {{ println(content) }}
+  const [entries, derr2] = readDir(dir)
+  if (derr2 == null) {{
+    println(entries.length)
+    println(entries[0])
+  }}
+  const f2 = join(dir, "b.txt")
+  const [rn, rnerr] = rename(f1, f2)
+  if (rnerr == null) {{ println(rn) }}
+  println(isFile(f2))
+  const [rm, rmerr] = removeFile(f2)
+  if (rmerr == null) {{ println(rm) }}
+}}
+"#
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    let (stdout, stderr, ok) = run_with_arc_debug("std_fs_ops", &src);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "true\neexist\ntrue\ntrue\nhello world\n1\na.txt\ntrue\ntrue\ntrue"
+    );
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
+
+#[test]
+fn std_path_helpers() {
+    let src = r#"
+import { println } from "std/io"
+import { join, dirname, basename, extname, normalize, isAbsolute } from "std/path"
+function main(): void {
+  println(join("/a/", "b"))
+  println(join("/a", "/b"))
+  println(dirname("/a/b/c.nm"))
+  println(basename("/a/b/c.nm"))
+  println(extname("foo.tar.gz"))
+  println(`ext_dot=[${extname(".gitignore")}]`)
+  println(`ext_dir=[${extname("a.b/c")}]`)
+  println(normalize("/a/b/../c/./d"))
+  println(normalize("/../a"))
+  println(normalize("../../a"))
+  println(normalize(""))
+  println(normalize("/"))
+  println(normalize("a/b/"))
+  println(isAbsolute("/x"))
+  println(isAbsolute("x"))
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_path", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "/a/b\n/b\n/a/b\nc.nm\n.gz\next_dot=[]\next_dir=[]\n/a/c/d\n/a\n../../a\n.\n/\na/b\ntrue\nfalse"
+    );
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}

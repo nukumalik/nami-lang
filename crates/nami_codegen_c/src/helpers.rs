@@ -308,8 +308,12 @@ pub(crate) fn c_fn_name_with_std(
     name: &str,
     imported_std: &std::collections::HashMap<String, String>,
 ) -> String {
-    if imported_std.contains_key(name) {
-        name.to_string()
+    if let Some(origin) = imported_std.get(name) {
+        match (origin.as_str(), name) {
+            ("std/fs", "mkdir") => "nami_std_mkdir".to_string(),
+            ("std/fs", "rename") => "nami_std_rename".to_string(),
+            _ => name.to_string(),
+        }
     } else {
         c_fn_name(name)
     }

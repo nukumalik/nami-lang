@@ -42,10 +42,6 @@ impl UsedBuiltins {
     pub fn is_std_fn(&self, name: &str, module: &str) -> bool {
         self.imported_std.get(name).map(String::as_str) == Some(module)
     }
-
-    pub fn is_any_std_fn(&self, name: &str) -> bool {
-        self.imported_std.contains_key(name)
-    }
 }
 
 pub fn collect_used_builtins(program: &Program) -> UsedBuiltins {

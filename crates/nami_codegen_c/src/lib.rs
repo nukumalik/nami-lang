@@ -5,6 +5,7 @@ mod arc;
 mod async_runtime;
 mod builtin_scan;
 mod expr;
+mod fs_path_runtime;
 mod helpers;
 mod http_runtime;
 mod json_runtime;
@@ -708,6 +709,8 @@ impl CGenerator {
         let uses_json = used.json;
         let uses_env = used.env;
         let uses_io_extra = used.io_extra;
+        let uses_fs_extra = used.fs_extra;
+        let uses_path = used.path;
         let uses_file_exists = used.file_exists;
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
@@ -722,7 +725,7 @@ impl CGenerator {
                 ));
             }
         }
-        if uses_write_file || uses_remove_file {
+        if uses_write_file || uses_remove_file || uses_fs_extra {
             let t_ty = Type::Tuple(vec![Type::Bool, Type::Nullable(Box::new(Type::Error))]);
             let t_name = c_type_name(&t_ty)?;
             if tuple_types.insert(t_name.clone()) {
@@ -732,11 +735,27 @@ impl CGenerator {
                 ));
             }
         }
-        if uses_args || uses_split {
+        if uses_args || uses_split || uses_fs_extra {
             let a_ty = Type::Array(Box::new(Type::String));
             let a_name = c_type_name(&a_ty)?;
             if array_types.insert(a_name.clone()) {
                 array_defs.push((a_name, Type::String));
+            }
+        }
+        if uses_fs_extra {
+            let t_ty = Type::Tuple(vec![
+                Type::Array(Box::new(Type::String)),
+                Type::Nullable(Box::new(Type::Error)),
+            ]);
+            let t_name = c_type_name(&t_ty)?;
+            if tuple_types.insert(t_name.clone()) {
+                tuple_defs.push((
+                    t_name,
+                    vec![
+                        Type::Array(Box::new(Type::String)),
+                        Type::Nullable(Box::new(Type::Error)),
+                    ],
+                ));
             }
         }
         if uses_json {
@@ -784,20 +803,6 @@ impl CGenerator {
             .unwrap();
         }
 
-        // Emit tuple definitions
-        for (name, elems) in &tuple_defs {
-            let fields: Result<Vec<String>, CodegenError> = elems
-                .iter()
-                .enumerate()
-                .map(|(i, ty)| Ok(format!("{} v{i};", c_type_name(ty)?)))
-                .collect();
-            writeln!(
-                self.out,
-                "typedef struct {{ {} }} {name};",
-                fields?.join(" ")
-            )
-            .unwrap();
-        }
         // Phase 1a: forward-declare all struct, union, array, and map typedefs first
         let mut emitted_typedefs: BTreeSet<String> = BTreeSet::new();
         for s_name in &struct_order {
@@ -879,6 +884,20 @@ impl CGenerator {
                 &mut emitted_typedefs,
                 &mut opt_struct_types,
             )?;
+        }
+        // Emit tuple definitions (after array/map struct bodies so `[T[], Error?]` compiles in C11)
+        for (name, elems) in &tuple_defs {
+            let fields: Result<Vec<String>, CodegenError> = elems
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| Ok(format!("{} v{i};", c_type_name(ty)?)))
+                .collect();
+            writeln!(
+                self.out,
+                "typedef struct {{ {} }} {name};",
+                fields?.join(" ")
+            )
+            .unwrap();
         }
         // Phase 1c: emit struct and union bodies (may embed arrays and maps by value)
         for s_name in &struct_order {
@@ -1404,6 +1423,12 @@ impl CGenerator {
         }
         if uses_io_extra {
             self.emit_io_extra_runtime();
+        }
+        if uses_fs_extra {
+            self.emit_fs_extra_runtime();
+        }
+        if uses_path {
+            self.emit_path_runtime();
         }
         if uses_file_exists {
             writeln!(
