@@ -27,7 +27,7 @@ All benchmark source files and the automated runner are located in [`benchmarks/
 - **Beats Node.js v24 & Python 3.14 on all 9/9 benchmarks.**
 - **`json` (#1 fastest):** **40.28 ms** (down from 51.18 ms) — beats **C `-O2`** (42.73 ms), **Rust `serde_json`** (43.43 ms), **Node.js** (**2.73× faster**), and **Python 3** (**8.68× faster**).
 - **`map` (cached hash):** **82.25 ms** (down from 145.05 ms, **1.76× faster**) — beats **C `-O2`** (98.66 ms), within **1.04× of Rust** (79.34 ms), and **1.82× faster than Node.js**.
-- **`format_spec` (direct printf):** **30.04 ms** (down from 71.05 ms, **2.36× faster**) — **1.79× faster than Node.js** with **32× less RAM** (1.9 MB vs 61.0 MB) and **2.77× faster than Python 3**.
+- **`format_spec` (single-pass stack buffer):** **15.33 ms** (down from 30.04 ms / 71.05 ms, **1.96× faster** than 2-pass) — within **1.04× of C `-O2`** (14.76 ms), **2.84× faster than Node.js** with **32× less RAM** (1.9 MB vs 60.9 MB), and **4.48× faster than Python 3**.
 - **`array_hof` (unchecked write after reserve):** **3.92 ms** (down from 4.42 ms) — beats **C `-O2`** (3.97 ms), **21.07× faster than Node.js**, **25.03× faster than Python 3**.
 - **`switch_dispatch`:** **2.07 ms** (within **1.10× of C `-O2`**, **18.66× faster than Node.js**, **134.55× faster than Python 3**).
 - **`strings` (ARC):** **17.89 ms** (**2.18× faster** than Rust, **2.58×** than Node.js, **3.99×** than Python 3).
@@ -128,11 +128,11 @@ Formats `` `${i:06d}:${i:04x}:${pi:.2f}` `` 100,000 times. Expected output: `099
 
 | Language | Median Time | Min Time | Compile Time | Binary Size | Peak RSS | vs Nami |
 |---|---:|---:|---:|---:|---:|---:|
-| C (GCC -O2) | 15.76 ms | 15.11 ms | 79.6 ms | 15.7 KB | 1,900 KB | 1.91× faster |
-| Rust (`-O`) | 16.43 ms | 15.90 ms | 119.1 ms | 4,415.8 KB | 2,316 KB | 1.83× faster |
-| **Nami v0.3** | **30.04 ms** | 28.74 ms | 106.4 ms | 15.8 KB | 1,900 KB | 1.00× |
-| Node.js | 53.92 ms | 51.10 ms | — | — | 60,984 KB | 1.79× slower |
-| Python 3 | 83.31 ms | 77.43 ms | — | — | 9,972 KB | 2.77× slower |
+| Rust (`-O`) | 13.76 ms | 13.37 ms | 95.4 ms | 4,415.8 KB | 2,364 KB | 1.11× faster |
+| C (GCC -O2) | 14.76 ms | 13.41 ms | 63.8 ms | 15.7 KB | 1,900 KB | 1.04× faster |
+| **Nami v0.3** | **15.33 ms** | 14.73 ms | 78.2 ms | 15.8 KB | 1,900 KB | 1.00× |
+| Node.js | 43.50 ms | 43.33 ms | — | — | 60,912 KB | 2.84× slower |
+| Python 3 | 68.76 ms | 65.06 ms | — | — | 10,180 KB | 4.48× slower |
 
 ### 9. Primitive `switch` Dispatch — 2M iterations
 

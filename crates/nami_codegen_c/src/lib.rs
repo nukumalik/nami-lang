@@ -1304,13 +1304,18 @@ impl CGenerator {
 
         writeln!(
             self.out,
-            "static nami_str_t nami_format(const char* fmt, ...) {{"
+            "static inline nami_str_t nami_format(const char* fmt, ...) {{"
         )
         .unwrap();
+        writeln!(self.out, "    char sbuf[256];").unwrap();
         writeln!(self.out, "    va_list args, args_copy;").unwrap();
         writeln!(self.out, "    va_start(args, fmt);").unwrap();
         writeln!(self.out, "    va_copy(args_copy, args);").unwrap();
-        writeln!(self.out, "    int len = vsnprintf(NULL, 0, fmt, args);").unwrap();
+        writeln!(
+            self.out,
+            "    int len = vsnprintf(sbuf, sizeof(sbuf), fmt, args);"
+        )
+        .unwrap();
         writeln!(self.out, "    va_end(args);").unwrap();
         writeln!(
             self.out,
@@ -1329,9 +1334,21 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
-            "    vsnprintf(buf, (size_t)len + 1, fmt, args_copy);"
+            "    if ((size_t)len < sizeof(sbuf)) {{"
         )
         .unwrap();
+        writeln!(
+            self.out,
+            "        memcpy(buf, sbuf, (size_t)len + 1);"
+        )
+        .unwrap();
+        writeln!(self.out, "    }} else {{").unwrap();
+        writeln!(
+            self.out,
+            "        vsnprintf(buf, (size_t)len + 1, fmt, args_copy);"
+        )
+        .unwrap();
+        writeln!(self.out, "    }}").unwrap();
         writeln!(self.out, "    va_end(args_copy);").unwrap();
         writeln!(self.out, "    return res;").unwrap();
         writeln!(self.out, "}}").unwrap();
