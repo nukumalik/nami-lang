@@ -110,7 +110,7 @@ def std_specs(bench, default_runs=7, runs_py=3, skip_langs=None):
     d = BENCH_DIR / bench
     skip_langs = skip_langs or set()
     specs = [
-        ("Nami (`--release -O2`)", [str(NAMI_BIN), "build", str(d / "bench.nm"), "--release", "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami", default_runs, 1, None),
+        ("Nami", [str(NAMI_BIN), "build", str(d / "bench.nm"), "--release", "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami", default_runs, 1, None),
         ("C (GCC -O2)", ["cc", "-O2", "-std=c11", str(d / "bench.c"), "-o", f"/tmp/{bench}_c", "-lm"], [f"/tmp/{bench}_c"], f"/tmp/{bench}_c", default_runs, 1, None),
         ("Rust (`-O`)", ["rustc", "-O", str(d / "bench.rs"), "-o", f"/tmp/{bench}_rs"], [f"/tmp/{bench}_rs"], f"/tmp/{bench}_rs", default_runs, 1, None),
         ("Go", ["go", "build", "-o", f"/tmp/{bench}_go", str(d / "bench.go")], [f"/tmp/{bench}_go"], f"/tmp/{bench}_go", default_runs, 1, None),
@@ -128,7 +128,7 @@ def std_specs(bench, default_runs=7, runs_py=3, skip_langs=None):
             continue
         if lang == "Go" and not (d / "bench.go").exists():
             continue
-        if lang == "Nami (`-O2`)" and not (d / "bench.nm").exists():
+        if lang == "Nami" and not (d / "bench.nm").exists():
             continue
         if lang == "C (GCC -O2)" and not (d / "bench.c").exists():
             continue
@@ -145,7 +145,7 @@ def cargo_bench_specs(bench, rs_label, rs_bin_name, default_runs=7):
     rs_dir = d / "rust"
     rs_bin = rs_dir / "target" / "release" / rs_bin_name
     specs = [
-        ("Nami (`--release -O2`)", [str(NAMI_BIN), "build", str(d / "bench.nm"), "--release", "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami", default_runs, 1, None),
+        ("Nami", [str(NAMI_BIN), "build", str(d / "bench.nm"), "--release", "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami", default_runs, 1, None),
         ("C (GCC -O2)", ["cc", "-O2", "-std=c11", str(d / "bench.c"), "-o", f"/tmp/{bench}_c"], [f"/tmp/{bench}_c"], f"/tmp/{bench}_c", default_runs, 1, None),
         (rs_label, ["cargo", "build", "--release", "-q", "--offline"], [str(rs_bin)], str(rs_bin), default_runs, 1, str(rs_dir)),
     ]
@@ -241,7 +241,7 @@ def build_header(runs):
     lines = [
         "# Benchmarks",
         "",
-        "Reproducible head-to-head benchmarks comparing **Nami (`-O2`)** against **C (GCC `-O2`)**, **Rust (`-O` / `serde_json`)**, **Go**, **Node.js**, and **Python 3**.",
+        "Reproducible head-to-head benchmarks comparing **Nami** against **C (GCC `-O2`)**, **Rust (`-O` / `serde_json`)**, **Go**, **Node.js**, and **Python 3**.",
         "",
         "All benchmark sources and the automated runner live in [`benchmarks/`](../benchmarks/).",
         "",
@@ -323,7 +323,7 @@ def run_http_suite(title, bench, url_path, base_port, lua_script, emit):
         return
     d = BENCH_DIR / bench
     candidates = [
-        ("Nami (`--release -O2`)", [str(NAMI_BIN), "build", str(d / "server.nm"), "--release", "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami"),
+        ("Nami", [str(NAMI_BIN), "build", str(d / "server.nm"), "--release", "-o", f"/tmp/{bench}_nami"], [f"/tmp/{bench}_nami"], f"/tmp/{bench}_nami"),
         ("C (POSIX)", ["cc", "-O2", "-std=c11", str(d / "server.c"), "-o", f"/tmp/{bench}_c"], [f"/tmp/{bench}_c"], f"/tmp/{bench}_c"),
         ("Go", ["go", "build", "-o", f"/tmp/{bench}_go", str(d / "server.go")], [f"/tmp/{bench}_go"], f"/tmp/{bench}_go"),
         ("Node.js", None, ["node", str(d / "server.js")], None),
