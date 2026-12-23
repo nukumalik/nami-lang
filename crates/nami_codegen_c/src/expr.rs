@@ -1167,6 +1167,15 @@ impl CGenerator {
                         ));
                     }
                     if obj_ty == Type::String
+                        && matches!(property.as_str(), "includes" | "startsWith" | "endsWith")
+                        && args.len() == 1
+                        && let ExprKind::Ident(ref id) = object.kind
+                        && let Some((sv_ptr, sv_len)) = self.sv_views.get(id).cloned()
+                    {
+                        let a0 = self.emit_expr(&args[0])?;
+                        return Ok(format!("nami_sv_{property}({sv_ptr}, {sv_len}, {a0})"));
+                    }
+                    if obj_ty == Type::String
                         && matches!(
                             property.as_str(),
                             "trim"
@@ -1440,6 +1449,13 @@ impl CGenerator {
             }
             ExprKind::Member { object, property } => {
                 let obj_ty = self.infer_expr(object);
+                if obj_ty == Type::String
+                    && property == "length"
+                    && let ExprKind::Ident(ref id) = object.kind
+                    && let Some((_, sv_len)) = self.sv_views.get(id)
+                {
+                    return Ok(sv_len.clone());
+                }
                 let obj_c = self.emit_expr(object)?;
                 if obj_ty == Type::String && property == "length" {
                     return Ok(format!("((int64_t)strlen({obj_c}.ptr))"));

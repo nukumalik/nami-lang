@@ -148,6 +148,7 @@ struct CGenerator {
     tmp_counter: usize,
     allow_temp_hoist: bool,
     pending_temp_releases: Vec<(String, Type)>,
+    sv_views: HashMap<String, (String, String)>,
 }
 
 impl CGenerator {
@@ -192,6 +193,7 @@ impl CGenerator {
             tmp_counter: 0,
             allow_temp_hoist: false,
             pending_temp_releases: Vec::new(),
+            sv_views: HashMap::new(),
         }
     }
 
@@ -1785,6 +1787,21 @@ impl CGenerator {
             writeln!(
                 self.out,
                 "static inline nami_arr_string_t nami_str_split(nami_str_t s, nami_str_t sep) {{ nami_arr_string_t out = (nami_arr_string_t){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; size_t slen = strlen(sep.ptr); if (slen == 0) {{ nami_arr_string_t_push(&out, s); return out; }} const char* p = s.ptr; const char* hit; if (slen == 1) {{ char ch = sep.ptr[0]; while ((hit = strchr(p, ch)) != NULL) {{ size_t n = (size_t)(hit - p); char* buf = NULL; nami_str_t part = nami_str_alloc(n + 1, &buf); if (buf) {{ memcpy(buf, p, n); buf[n] = '\\0'; }} if (!out.heap || out.length >= out.cap) {{ nami_arr_string_t_reserve(&out, out.cap == 0 ? 16 : out.cap * 2); }} out.data[out.length++] = part; p = hit + 1; }} }} else {{ while ((hit = strstr(p, sep.ptr)) != NULL) {{ size_t n = (size_t)(hit - p); char* buf = NULL; nami_str_t part = nami_str_alloc(n + 1, &buf); if (buf) {{ memcpy(buf, p, n); buf[n] = '\\0'; }} if (!out.heap || out.length >= out.cap) {{ nami_arr_string_t_reserve(&out, out.cap == 0 ? 16 : out.cap * 2); }} out.data[out.length++] = part; p = hit + slen; }} }} size_t n = strlen(p); char* buf = NULL; nami_str_t part = nami_str_alloc(n + 1, &buf); if (buf) {{ memcpy(buf, p, n); buf[n] = '\\0'; }} if (!out.heap || out.length >= out.cap) {{ nami_arr_string_t_reserve(&out, out.cap == 0 ? 16 : out.cap * 2); }} out.data[out.length++] = part; return out; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline bool nami_sv_includes(const char* h, int64_t hlen, nami_str_t needle) {{ size_t nlen = needle.ptr ? strlen(needle.ptr) : 0; if (nlen == 0) return true; if (hlen < 0 || nlen > (size_t)hlen) return false; const char* p = h; size_t rem = (size_t)hlen - nlen + 1; unsigned char f = (unsigned char)needle.ptr[0]; while (rem > 0) {{ const char* m = (const char*)memchr(p, f, rem); if (!m) return false; if (nlen == 1 || memcmp(m, needle.ptr, nlen) == 0) return true; size_t adv = (size_t)(m - p) + 1; p += adv; rem -= adv; }} return false; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline bool nami_sv_startsWith(const char* h, int64_t hlen, nami_str_t prefix) {{ size_t plen = prefix.ptr ? strlen(prefix.ptr) : 0; if (hlen < 0 || plen > (size_t)hlen) return false; return plen == 0 || memcmp(h, prefix.ptr, plen) == 0; }}"
+            )
+            .unwrap();
+            writeln!(
+                self.out,
+                "static inline bool nami_sv_endsWith(const char* h, int64_t hlen, nami_str_t suffix) {{ size_t slen = suffix.ptr ? strlen(suffix.ptr) : 0; if (hlen < 0 || slen > (size_t)hlen) return false; return slen == 0 || memcmp(h + ((size_t)hlen - slen), suffix.ptr, slen) == 0; }}"
             )
             .unwrap();
         }

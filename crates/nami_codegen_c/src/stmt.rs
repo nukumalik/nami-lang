@@ -281,6 +281,67 @@ impl CGenerator {
         let mut idx = 0;
         while idx < block.stmts.len() {
             let stmt = &block.stmts[idx];
+            // Zero-copy split line scanner fusion (Pattern A):
+            // `const lines = src.split("<1char>"); [scalar decls not referencing lines]; for (const line of lines) { ... }`
+            if let Stmt::VarDecl {
+                mutable: false,
+                pattern: BindingPattern::Ident(arr_name),
+                value: arr_val,
+                ..
+            } = stmt
+                && let Some((src_name, sep_ch)) = self.match_single_char_split(arr_val)
+            {
+                let mut look = idx + 1;
+                while look < block.stmts.len() {
+                    if let Stmt::VarDecl { value, pattern, .. } = &block.stmts[look] {
+                        let shadows = matches!(pattern, BindingPattern::Ident(id) if id == arr_name || id == &src_name);
+                        if !shadows && !expr_refs_ident(value, arr_name) {
+                            look += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if look < block.stmts.len()
+                    && let Stmt::ForOf {
+                        mutable: false,
+                        binding,
+                        iterable,
+                        body: for_body,
+                        ..
+                    } = &block.stmts[look]
+                    && matches!(&iterable.kind, ExprKind::Ident(id) if id == arr_name)
+                    && !stmt_list_refs_ident(&block.stmts[look + 1..], arr_name)
+                    && binding != &src_name
+                    && !block_assigns_ident(for_body, &src_name)
+                    && block_uses_sv_safely(for_body, binding)
+                {
+                    for s in &block.stmts[idx + 1..look] {
+                        self.emit_stmt(s)?;
+                    }
+                    self.emit_split_view_loop(&src_name, sep_ch, binding, for_body)?;
+                    idx = look + 1;
+                    continue;
+                }
+            }
+            // Zero-copy split line scanner fusion (Pattern B):
+            // `for (const line of src.split("<1char>")) { ... }`
+            if let Stmt::ForOf {
+                mutable: false,
+                binding,
+                iterable,
+                body: for_body,
+                ..
+            } = stmt
+                && let Some((src_name, sep_ch)) = self.match_single_char_split(iterable)
+                && binding != &src_name
+                && !block_assigns_ident(for_body, &src_name)
+                && block_uses_sv_safely(for_body, binding)
+            {
+                self.emit_split_view_loop(&src_name, sep_ch, binding, for_body)?;
+                idx += 1;
+                continue;
+            }
             // General 3-stage zero-alloc HOF fusion:
             // `const a = src.filter(p => c); const b = a.map(q => e); let acc = init; for (const v of b) { acc = acc + v }`
             if idx + 3 < block.stmts.len()
@@ -1669,5 +1730,241 @@ fn expr_refs_ident(expr: &Expr, name: &str) -> bool {
         | ExprKind::Bool(_)
         | ExprKind::String(_)
         | ExprKind::Null => false,
+    }
+}
+
+impl CGenerator {
+    fn match_single_char_split(&self, expr: &Expr) -> Option<(String, u8)> {
+        if let ExprKind::Call { callee, args } = &expr.kind
+            && let ExprKind::Member { object, property } = &callee.kind
+            && property == "split"
+            && args.len() == 1
+            && let ExprKind::Ident(src_name) = &object.kind
+            && self.lookup(src_name) == Some(Type::String)
+            && let ExprKind::String(sep) = &args[0].kind
+            && sep.len() == 1
+            && sep.as_bytes()[0] != 0
+        {
+            Some((src_name.clone(), sep.as_bytes()[0]))
+        } else {
+            None
+        }
+    }
+
+    fn emit_split_view_loop(
+        &mut self,
+        src_name: &str,
+        sep_ch: u8,
+        binding: &str,
+        body: &Block,
+    ) -> Result<(), CodegenError> {
+        let p_tmp = self.next_tmp("svp");
+        let end_tmp = self.next_tmp("svend");
+        let nl_tmp = self.next_tmp("svnl");
+        let lend_tmp = self.next_tmp("svle");
+        let len_tmp = self.next_tmp("svlen");
+        let sep_lit = match sep_ch {
+            b'\n' => "'\\n'".to_string(),
+            b'\r' => "'\\r'".to_string(),
+            b'\t' => "'\\t'".to_string(),
+            b'\\' => "'\\\\'".to_string(),
+            b'\'' => "'\\''".to_string(),
+            c if c.is_ascii_graphic() || c == b' ' => format!("'{}'", c as char),
+            c => format!("(char){c}"),
+        };
+        self.write_indent();
+        writeln!(self.out, "{{").unwrap();
+        self.indent += 1;
+        self.write_indent();
+        writeln!(
+            self.out,
+            "const char* {p_tmp} = {src_name}.ptr ? {src_name}.ptr : \"\";"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(
+            self.out,
+            "const char* {end_tmp} = {p_tmp} + strlen({p_tmp});"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(self.out, "while (1) {{").unwrap();
+        self.indent += 1;
+        self.write_indent();
+        writeln!(
+            self.out,
+            "const char* {nl_tmp} = (const char*)memchr({p_tmp}, {sep_lit}, (size_t)({end_tmp} - {p_tmp}));"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(
+            self.out,
+            "const char* {lend_tmp} = {nl_tmp} ? {nl_tmp} : {end_tmp};"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(
+            self.out,
+            "const int64_t {len_tmp} = (int64_t)({lend_tmp} - {p_tmp});"
+        )
+        .unwrap();
+        self.push_scope();
+        self.loop_arc_markers.push(self.owned_scopes.len() - 1);
+        self.loop_continue_labels.push(None);
+        self.define(binding.to_string(), Type::String);
+        let prev_sv = self.sv_views.insert(binding.to_string(), (p_tmp.clone(), len_tmp));
+        let body_returns = self.emit_block_stmts(body)?;
+        if let Some(prev) = prev_sv {
+            self.sv_views.insert(binding.to_string(), prev);
+        } else {
+            self.sv_views.remove(binding);
+        }
+        if !body_returns {
+            self.emit_top_scope_releases();
+        }
+        self.loop_continue_labels.pop();
+        self.loop_arc_markers.pop();
+        self.pop_scope();
+        self.write_indent();
+        writeln!(self.out, "if (!{nl_tmp}) break;").unwrap();
+        self.write_indent();
+        writeln!(self.out, "{p_tmp} = {nl_tmp} + 1;").unwrap();
+        self.indent -= 1;
+        self.write_indent();
+        writeln!(self.out, "}}").unwrap();
+        self.indent -= 1;
+        self.write_indent();
+        writeln!(self.out, "}}").unwrap();
+        Ok(())
+    }
+}
+
+fn block_assigns_ident(block: &Block, name: &str) -> bool {
+    block.stmts.iter().any(|s| stmt_assigns_ident(s, name))
+}
+
+fn stmt_assigns_ident(stmt: &Stmt, name: &str) -> bool {
+    match stmt {
+        Stmt::Assign { target, .. } => matches!(&target.kind, ExprKind::Ident(id) if id == name),
+        Stmt::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            block_assigns_ident(then_block, name)
+                || match else_branch {
+                    Some(ElseBranch::Block(b)) => block_assigns_ident(b, name),
+                    Some(ElseBranch::If(s)) => stmt_assigns_ident(s, name),
+                    None => false,
+                }
+        }
+        Stmt::While { body, .. } | Stmt::ForOf { body, .. } => block_assigns_ident(body, name),
+        Stmt::ForClassic { update, body, .. } => {
+            update.as_deref().is_some_and(|u| stmt_assigns_ident(u, name))
+                || block_assigns_ident(body, name)
+        }
+        _ => false,
+    }
+}
+
+fn block_uses_sv_safely(block: &Block, name: &str) -> bool {
+    block.stmts.iter().all(|s| stmt_uses_sv_safely(s, name))
+}
+
+fn stmt_uses_sv_safely(stmt: &Stmt, name: &str) -> bool {
+    match stmt {
+        Stmt::VarDecl { value, .. } => expr_uses_sv_safely(value, name),
+        Stmt::Assign { target, value, .. } => {
+            expr_uses_sv_safely(target, name) && expr_uses_sv_safely(value, name)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_none_or(|v| expr_uses_sv_safely(v, name)),
+        Stmt::Expr(e) => expr_uses_sv_safely(e, name),
+        Stmt::If {
+            condition,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            expr_uses_sv_safely(condition, name)
+                && block_uses_sv_safely(then_block, name)
+                && match else_branch {
+                    Some(ElseBranch::Block(b)) => block_uses_sv_safely(b, name),
+                    Some(ElseBranch::If(s)) => stmt_uses_sv_safely(s, name),
+                    None => true,
+                }
+        }
+        Stmt::While {
+            condition, body, ..
+        } => expr_uses_sv_safely(condition, name) && block_uses_sv_safely(body, name),
+        Stmt::ForOf { iterable, body, .. } => {
+            expr_uses_sv_safely(iterable, name) && block_uses_sv_safely(body, name)
+        }
+        Stmt::ForClassic {
+            init,
+            condition,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref().is_none_or(|s| stmt_uses_sv_safely(s, name))
+                && condition.as_ref().is_none_or(|e| expr_uses_sv_safely(e, name))
+                && update.as_deref().is_none_or(|s| stmt_uses_sv_safely(s, name))
+                && block_uses_sv_safely(body, name)
+        }
+        Stmt::Break { .. } => true,
+        // Conservatively bail out on continue inside split-view loop (would skip pointer advance).
+        Stmt::Continue { .. } => false,
+    }
+}
+
+fn expr_uses_sv_safely(expr: &Expr, name: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(id) => id != name,
+        ExprKind::Member { object, property } => {
+            if matches!(&object.kind, ExprKind::Ident(id) if id == name) {
+                return property == "length";
+            }
+            expr_uses_sv_safely(object, name)
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Member { object, property } = &callee.kind
+                && matches!(&object.kind, ExprKind::Ident(id) if id == name)
+            {
+                return matches!(property.as_str(), "includes" | "startsWith" | "endsWith")
+                    && args.len() == 1
+                    && args.iter().all(|a| expr_uses_sv_safely(a, name));
+            }
+            expr_uses_sv_safely(callee, name) && args.iter().all(|a| expr_uses_sv_safely(a, name))
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try { expr: inner }
+        | ExprKind::Await { expr: inner } => expr_uses_sv_safely(inner, name),
+        ExprKind::Binary { left, right, .. } => {
+            expr_uses_sv_safely(left, name) && expr_uses_sv_safely(right, name)
+        }
+        ExprKind::OptionalMember { object, .. } => expr_uses_sv_safely(object, name),
+        ExprKind::Index { object, index } => {
+            expr_uses_sv_safely(object, name) && expr_uses_sv_safely(index, name)
+        }
+        ExprKind::Tuple(elems) => {
+            elems.iter().all(|e| expr_uses_sv_safely(e, name))
+        }
+        ExprKind::ObjectLit(entries) => entries.iter().all(|(_, v)| expr_uses_sv_safely(v, name)),
+        ExprKind::Template(parts) => parts.iter().all(|p| match p {
+            TemplatePart::Expr { expr: e, .. } => expr_uses_sv_safely(e, name),
+            TemplatePart::Literal(_) => true,
+        }),
+        ExprKind::Switch { subject, arms } => {
+            expr_uses_sv_safely(subject, name)
+                && arms.iter().all(|a| expr_uses_sv_safely(&a.body, name))
+        }
+        ExprKind::Arrow { body, .. } => expr_uses_sv_safely(body, name),
+        ExprKind::Closure { body, .. } => block_uses_sv_safely(body, name),
+        ExprKind::JsonDecode { arg, .. } => expr_uses_sv_safely(arg, name),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::String(_)
+        | ExprKind::Null => true,
     }
 }
