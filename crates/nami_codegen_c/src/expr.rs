@@ -265,6 +265,16 @@ impl CGenerator {
     }
 
     pub(super) fn emit_println(&mut self, arg: &Expr) -> Result<(), CodegenError> {
+        self.emit_print_stream(arg, "stdout", true)
+    }
+
+    pub(super) fn emit_print_stream(
+        &mut self,
+        arg: &Expr,
+        stream: &str,
+        newline: bool,
+    ) -> Result<(), CodegenError> {
+        let nl = if newline { "\\n" } else { "" };
         let ty = self.infer_expr(arg);
         if let ExprKind::Template(parts) = &arg.kind {
             let (fmt_c, temps) = self.emit_template_with_temps(parts)?;
@@ -272,7 +282,15 @@ impl CGenerator {
             self.write_indent();
             writeln!(self.out, "const nami_str_t {tmp} = {fmt_c};").unwrap();
             self.write_indent();
-            writeln!(self.out, "printf(\"%s\\n\", {tmp}.ptr);").unwrap();
+            if stream == "stdout" {
+                writeln!(self.out, "printf(\"%s{nl}\", {tmp}.ptr);").unwrap();
+            } else {
+                writeln!(self.out, "fprintf({stream}, \"%s{nl}\", {tmp}.ptr);").unwrap();
+            }
+            if !newline {
+                self.write_indent();
+                writeln!(self.out, "fflush({stream});").unwrap();
+            }
             self.write_indent();
             writeln!(self.out, "nami_str_release({tmp});").unwrap();
             for t in temps.into_iter().rev() {
@@ -283,35 +301,44 @@ impl CGenerator {
         }
         let arg_c = self.emit_expr(arg)?;
         self.write_indent();
+        let pf = if stream == "stdout" {
+            "printf(".to_string()
+        } else {
+            format!("fprintf({stream}, ")
+        };
         match ty {
-            Type::Int => writeln!(self.out, "printf(\"%\" PRId64 \"\\n\", {arg_c});").unwrap(),
-            Type::I32 => writeln!(self.out, "printf(\"%\" PRId32 \"\\n\", {arg_c});").unwrap(),
-            Type::U8 => writeln!(self.out, "printf(\"%\" PRIu8 \"\\n\", {arg_c});").unwrap(),
+            Type::Int => writeln!(self.out, "{pf}\"%\" PRId64 \"{nl}\", {arg_c});").unwrap(),
+            Type::I32 => writeln!(self.out, "{pf}\"%\" PRId32 \"{nl}\", {arg_c});").unwrap(),
+            Type::U8 => writeln!(self.out, "{pf}\"%\" PRIu8 \"{nl}\", {arg_c});").unwrap(),
             Type::Float | Type::F32 => {
-                writeln!(self.out, "printf(\"%g\\n\", (double)({arg_c}));").unwrap()
+                writeln!(self.out, "{pf}\"%g{nl}\", (double)({arg_c}));").unwrap()
             }
             Type::Bool => writeln!(
                 self.out,
-                "printf(\"%s\\n\", ({arg_c}) ? \"true\" : \"false\");"
+                "{pf}\"%s{nl}\", ({arg_c}) ? \"true\" : \"false\");"
             )
             .unwrap(),
             Type::String => {
                 if is_borrowed_expr(arg) || matches!(arg.kind, ExprKind::String(_)) {
-                    writeln!(self.out, "printf(\"%s\\n\", ({arg_c}).ptr);").unwrap();
+                    writeln!(self.out, "{pf}\"%s{nl}\", ({arg_c}).ptr);").unwrap();
                 } else {
                     let tmp = self.next_tmp("pstr");
                     writeln!(self.out, "const nami_str_t {tmp} = {arg_c};").unwrap();
                     self.write_indent();
-                    writeln!(self.out, "printf(\"%s\\n\", {tmp}.ptr);").unwrap();
+                    writeln!(self.out, "{pf}\"%s{nl}\", {tmp}.ptr);").unwrap();
                     self.write_indent();
                     writeln!(self.out, "nami_str_release({tmp});").unwrap();
                 }
             }
             other => {
                 return Err(CodegenError {
-                    message: format!("println codegen does not support type `{other}` yet"),
+                    message: format!("print codegen does not support type `{other}` yet"),
                 });
             }
+        }
+        if !newline {
+            self.write_indent();
+            writeln!(self.out, "fflush({stream});").unwrap();
         }
         Ok(())
     }
@@ -1187,7 +1214,7 @@ impl CGenerator {
                 let call_name = if self.extern_fns.contains_key(name) {
                     format!("nami_ext_{name}")
                 } else {
-                    c_fn_name(name)
+                    c_fn_name_with_std(name, &self.imported_std)
                 };
                 Ok(format!("{call_name}({})", rendered.join(", ")))
             }

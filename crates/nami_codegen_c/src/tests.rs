@@ -218,6 +218,7 @@ fn run_with_arc_debug(test_name: &str, src: &str) -> (String, String, bool) {
         .args(["-O2", "-std=c11", "-DNAMI_ARC_DEBUG", "-o"])
         .arg(&bin_path)
         .arg(&c_path)
+        .arg("-lm")
         .status()
         .expect("cc should compile generated C");
     assert!(status.success(), "cc failed for {test_name}");
@@ -1325,4 +1326,115 @@ function main(): void {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(stdout, "hello Nami\nhi World\nhi World\n");
     assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
+}
+
+fn run_with_arc_debug_stdin(test_name: &str, src: &str, stdin_bytes: &[u8]) -> (String, String, bool) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+
+    let tmp_dir = std::env::temp_dir();
+    let stamp = std::process::id();
+    let c_path = tmp_dir.join(format!("nami_{test_name}_{stamp}.c"));
+    let bin_path = tmp_dir.join(format!("nami_{test_name}_{stamp}"));
+    std::fs::write(&c_path, &c).unwrap();
+
+    let status = Command::new("cc")
+        .args(["-O2", "-std=c11", "-DNAMI_ARC_DEBUG", "-o"])
+        .arg(&bin_path)
+        .arg(&c_path)
+        .arg("-lm")
+        .status()
+        .expect("cc should compile generated C");
+    assert!(status.success(), "cc failed for {test_name}:\n{c}");
+
+    let mut child = Command::new(&bin_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn binary");
+    if let Some(mut si) = child.stdin.take() {
+        si.write_all(stdin_bytes).unwrap();
+    }
+    let output = child.wait_with_output().expect("wait binary");
+    let _ = std::fs::remove_file(&c_path);
+    let _ = std::fs::remove_file(&bin_path);
+
+    (
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+        output.status.success(),
+    )
+}
+
+#[test]
+fn std_io_print_stderr_and_stdin() {
+    let src = r#"
+import { print, println, eprint, eprintln, readLine, readAllStdin } from "std/io"
+function main(): void {
+  print("a")
+  println("b")
+  eprint("err")
+  eprintln("!")
+  const line = readLine()
+  if (line != null) { println(`line=${line}`) }
+  const rest = readAllStdin()
+  println(`rest=${rest}`)
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug_stdin("std_io_basic", src, b"hello\r\nworld\n");
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "ab\nline=hello\nrest=world\n\n");
+    assert!(stderr.starts_with("err!\n"), "stderr: {stderr}");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak: {stderr}");
+}
+
+#[test]
+fn std_io_readline_long_line_and_eof() {
+    let src = r#"
+import { println, readLine } from "std/io"
+function main(): void {
+  const line = readLine()
+  if (line != null) {
+    println(line.length)
+  } else {
+    println(-1)
+  }
+  const eof = readLine()
+  if (eof == null) {
+    println("eof")
+  } else {
+    println("not-eof")
+  }
+}
+"#;
+    let mut input = vec![b'x'; 5000];
+    input[2000] = b'\r'; // mid-line CR must be preserved
+    input.extend_from_slice(b"\r\n");
+    let (stdout, stderr, ok) = run_with_arc_debug_stdin("std_io_long", src, &input);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "5000\neof\n");
+    assert!(stderr.contains("ARC_LIVE=0"), "leak: {stderr}");
+}
+
+#[test]
+fn user_functions_named_join_clamp_abs_not_hijacked_in_codegen() {
+    let src = r#"
+function join(a: string, b: string): string { return a + ":" + b }
+function clamp(x: int): int { return x + 1 }
+function abs(x: int): int { return x * 2 }
+function main(): void {
+  const s = join("a", "b")
+  const n = clamp(abs(5))
+}
+"#;
+    let program = parse(src).unwrap();
+    check(&program).unwrap();
+    let c = emit_c(&program).unwrap();
+    assert!(c.contains("nami_fn_join("), "expected user nami_fn_join:\n{c}");
+    assert!(c.contains("nami_fn_clamp("), "expected user nami_fn_clamp:\n{c}");
+    assert!(c.contains("nami_fn_abs("), "expected user nami_fn_abs:\n{c}");
 }

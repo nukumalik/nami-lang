@@ -287,19 +287,6 @@ pub(crate) fn c_fn_name(name: &str) -> String {
     if matches!(
         name,
         "main"
-            | "args"
-            | "readFile"
-            | "writeFile"
-            | "env"
-            | "fileExists"
-            | "removeFile"
-            | "cwd"
-            | "httpGet"
-            | "httpPost"
-            | "sleepAsync"
-            | "readFileAsync"
-            | "parseJSON"
-            | "toJSON"
             | "exit"
             | "toInt"
             | "toI32"
@@ -314,6 +301,17 @@ pub(crate) fn c_fn_name(name: &str) -> String {
         name.to_string()
     } else {
         format!("nami_fn_{name}")
+    }
+}
+
+pub(crate) fn c_fn_name_with_std(
+    name: &str,
+    imported_std: &std::collections::HashMap<String, String>,
+) -> String {
+    if imported_std.contains_key(name) {
+        name.to_string()
+    } else {
+        c_fn_name(name)
     }
 }
 

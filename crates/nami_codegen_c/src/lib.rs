@@ -106,6 +106,7 @@ struct CGenerator {
     closure_counter: usize,
     fn_returns: HashMap<String, Type>,
     fn_params: HashMap<String, Vec<Type>>,
+    imported_std: HashMap<String, String>,
     extern_fns: HashMap<String, (Vec<Type>, Type)>,
     method_returns: HashMap<(String, String), Type>,
     mutating_methods: HashSet<(String, String)>,
@@ -141,6 +142,7 @@ impl CGenerator {
             closure_counter: 0,
             fn_returns: HashMap::new(),
             fn_params: HashMap::new(),
+            imported_std: HashMap::new(),
             extern_fns: HashMap::new(),
             method_returns: HashMap::new(),
             mutating_methods: HashSet::new(),
@@ -435,6 +437,28 @@ impl CGenerator {
         }
 
         let used = collect_used_builtins(program);
+        self.imported_std = used.imported_std.clone();
+        for (sym, mod_path) in &self.imported_std {
+            if let Some(m) = nami_types::stdlib::resolve_std_module(mod_path) {
+                if let Some((_, sig)) = m.functions.iter().find(|(n, _)| *n == sym.as_str()) {
+                    self.fn_returns.insert(sym.clone(), sig.return_type.clone());
+                    self.fn_params.insert(sym.clone(), sig.params.clone());
+                    if matches!(
+                        sym.as_str(),
+                        "serve" | "serveOn" | "textResponse" | "jsonResponse" | "statusResponse"
+                    ) {
+                        for td in &m.types {
+                            if !self.structs.contains_key(td.name) {
+                                self.structs.insert(
+                                    td.name.to_string(),
+                                    td.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if used.needs_posix() {
             writeln!(self.out, "#ifndef _POSIX_C_SOURCE").unwrap();
             writeln!(self.out, "#define _POSIX_C_SOURCE 200809L").unwrap();
@@ -683,6 +707,7 @@ impl CGenerator {
         self.uses_async = used.uses_async;
         let uses_json = used.json;
         let uses_env = used.env;
+        let uses_io_extra = used.io_extra;
         let uses_file_exists = used.file_exists;
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
@@ -1376,6 +1401,9 @@ impl CGenerator {
                 "static inline nami_opt_string_t env(nami_str_t name) {{ const char* val = getenv(name.ptr); if (!val) return (nami_opt_string_t){{ .has_value = false, .value = nami_str_lit(\"\") }}; return (nami_opt_string_t){{ .has_value = true, .value = nami_str_lit(val) }}; }}"
             )
             .unwrap();
+        }
+        if uses_io_extra {
+            self.emit_io_extra_runtime();
         }
         if uses_file_exists {
             writeln!(

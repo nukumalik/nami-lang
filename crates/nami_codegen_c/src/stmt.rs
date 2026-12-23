@@ -963,14 +963,26 @@ impl CGenerator {
                 }
                 if let ExprKind::Call { callee, args } = &expr.kind
                     && let ExprKind::Ident(name) = &callee.kind
-                    && name == "println"
+                    && matches!(name.as_str(), "println" | "print" | "eprintln" | "eprint")
+                    && (name == "println"
+                        || self
+                            .imported_std
+                            .get(name)
+                            .map(String::as_str)
+                            == Some("std/io"))
                 {
                     if args.len() != 1 {
                         return Err(CodegenError {
-                            message: format!("println expects 1 argument, got {}", args.len()),
+                            message: format!("{name} expects 1 argument, got {}", args.len()),
                         });
                     }
-                    self.emit_println(&args[0])?;
+                    let (stream, nl) = match name.as_str() {
+                        "println" => ("stdout", true),
+                        "print" => ("stdout", false),
+                        "eprintln" => ("stderr", true),
+                        _ => ("stderr", false),
+                    };
+                    self.emit_print_stream(&args[0], stream, nl)?;
                     return Ok(false);
                 }
                 let expr_c = self.emit_expr(expr)?;
