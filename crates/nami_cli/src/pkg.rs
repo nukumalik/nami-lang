@@ -212,8 +212,8 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, String> {
         let val = v.trim();
         match section.as_str() {
             "package" => {
-                let s = unquote_toml_str(val)
-                    .map_err(|e| format!("nami.toml:{}: {e}", lineno + 1))?;
+                let s =
+                    unquote_toml_str(val).map_err(|e| format!("nami.toml:{}: {e}", lineno + 1))?;
                 match key {
                     "name" => m.package.name = s,
                     "version" => m.package.version = s,
@@ -225,10 +225,9 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, String> {
                 if val.starts_with('{') {
                     let tbl = parse_inline_table(val)
                         .map_err(|e| format!("nami.toml:{}: {e}", lineno + 1))?;
-                    let git = tbl
-                        .get("git")
-                        .cloned()
-                        .ok_or_else(|| format!("nami.toml:{}: dependency `{key}` missing `git`", lineno + 1))?;
+                    let git = tbl.get("git").cloned().ok_or_else(|| {
+                        format!("nami.toml:{}: dependency `{key}` missing `git`", lineno + 1)
+                    })?;
                     m.dependencies.insert(
                         key.to_string(),
                         DepSpec {
@@ -719,10 +718,7 @@ pub fn cmd_install(project_dir: &Path) -> Result<(), String> {
         fs::write(&lock_path, format_lockfile(&lock))
             .map_err(|e| format!("failed to write {}: {e}", lock_path.display()))?;
     }
-    println!(
-        "Installed {} package(s).",
-        manifest.dependencies.len()
-    );
+    println!("Installed {} package(s).", manifest.dependencies.len());
     Ok(())
 }
 
@@ -814,7 +810,11 @@ sqlite = { include = "/usr/include", lib_dir = "/usr/lib", link = "sqlite3" }
 
         cmd_add(
             &app_dir,
-            &[dep_repo.to_string_lossy().into_owned(), "--name".into(), "dep_math".into()],
+            &[
+                dep_repo.to_string_lossy().into_owned(),
+                "--name".into(),
+                "dep_math".into(),
+            ],
         )
         .unwrap();
 

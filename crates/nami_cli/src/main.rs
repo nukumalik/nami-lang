@@ -323,10 +323,7 @@ fn main() {
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| "nami-app".to_string());
             let files: [(&str, String); 4] = [
-                (
-                    "nami.toml",
-                    pkg::default_manifest_toml(&proj_name),
-                ),
+                ("nami.toml", pkg::default_manifest_toml(&proj_name)),
                 (
                     "main.nm",
                     format!(

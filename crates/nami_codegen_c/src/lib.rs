@@ -197,11 +197,7 @@ impl CGenerator {
         }
     }
 
-    fn hoist_owned_temp(
-        &mut self,
-        ty: &Type,
-        expr_c: String,
-    ) -> Result<String, CodegenError> {
+    fn hoist_owned_temp(&mut self, ty: &Type, expr_c: String) -> Result<String, CodegenError> {
         let tmp = self.next_tmp("ctmp");
         let c_ty = c_type_name(ty)?;
         self.write_indent();
@@ -1254,11 +1250,7 @@ impl CGenerator {
                     "static inline {s_name} {s_name}_retain({s_name} v);"
                 )
                 .unwrap();
-                writeln!(
-                    self.out,
-                    "static void {s_name}_release({s_name}* v);"
-                )
-                .unwrap();
+                writeln!(self.out, "static void {s_name}_release({s_name}* v);").unwrap();
                 writeln!(self.out, "static inline nami_weak_{s_name}_t nami_weak_{s_name}_t_from_strong({s_name} p);").unwrap();
                 writeln!(self.out, "static inline nami_weak_{s_name}_t nami_weak_{s_name}_t_retain(nami_weak_{s_name}_t w);").unwrap();
                 writeln!(
@@ -1279,11 +1271,7 @@ impl CGenerator {
                     "static inline {s_name} {s_name}_retain({s_name} v);"
                 )
                 .unwrap();
-                writeln!(
-                    self.out,
-                    "static void {s_name}_release({s_name}* v);"
-                )
-                .unwrap();
+                writeln!(self.out, "static void {s_name}_release({s_name}* v);").unwrap();
                 if opt_struct_types.contains(s_name) {
                     writeln!(self.out, "static inline nami_opt_{s_name}_t nami_opt_{s_name}_t_retain(nami_opt_{s_name}_t o);").unwrap();
                     writeln!(

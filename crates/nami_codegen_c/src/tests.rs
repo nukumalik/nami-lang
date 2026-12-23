@@ -1950,7 +1950,10 @@ function main(): void {
 "##;
     let (stdout, stderr, ok) = run_with_arc_debug("std_regex", src);
     assert!(ok, "stderr: {stderr}");
-    assert_eq!(stdout, "true\n123\n3\n22\nid=# next=20\nid=# next=#\n4\nd\ntrue");
+    assert_eq!(
+        stdout,
+        "true\n123\n3\n22\nid=# next=20\nid=# next=#\n4\nd\ntrue"
+    );
     assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
 }
 
@@ -2042,5 +2045,50 @@ function main(): void {
         stdout,
         "7\nNami\ntrue\ntrue\n{\"id\":7,\"name\":\"Nami\",\"active\":true,\"note\":null}\ntrue"
     );
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
+
+#[test]
+fn tuple_return_of_owned_locals_retains_elements_zero_leaks() {
+    let src = r#"
+import { println } from "std/io"
+
+type User = {
+  id!: int
+  name: string
+}
+
+function mkS(n: int): [string, Error?] {
+  const s = "user-" + toString(n)
+  return [s, null]
+}
+
+function mkA(n: int): [int[], Error?] {
+  let a: int[] = []
+  a.push(n)
+  a.push(n + 1)
+  return [a, null]
+}
+
+function mkU(n: int): [User, Error?] {
+  const u: User = { id: n, name: "user-" + toString(n) }
+  return [u, null]
+}
+
+function main(): void {
+  const [s, e1] = mkS(7)
+  if (e1 != null) { return }
+  println(s)
+  const [a, e2] = mkA(5)
+  if (e2 != null) { return }
+  println(a.length)
+  const [u, e3] = mkU(9)
+  if (e3 != null) { return }
+  println(`${u.id:04d} ${u.name}`)
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("tuple_ret_owned", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "user-7\n2\n0009 user-9");
     assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
 }

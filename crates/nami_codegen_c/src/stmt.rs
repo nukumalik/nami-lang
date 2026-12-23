@@ -965,7 +965,23 @@ impl CGenerator {
                         } else {
                             let tmp = self.next_tmp("ret");
                             let ret_c = c_type_name(&expected)?;
-                            let init = if is_borrowed_expr(expr) {
+                            let init = if let ExprKind::Tuple(elems) = &expr.kind
+                                && let Type::Tuple(elem_tys) = &expected
+                                && elems.len() == elem_tys.len()
+                            {
+                                // Tuple literal: every borrowed heap element (local, field, index)
+                                // must be retained before scope releases run, otherwise the caller
+                                // receives dangling pointers (use-after-free / double-free).
+                                let mut parts = Vec::with_capacity(elems.len());
+                                for (i, (e, t)) in elems.iter().zip(elem_tys.iter()).enumerate() {
+                                    let mut c = self.emit_expr_as(e, Some(t))?;
+                                    if self.type_has_heap(t) && is_borrowed_expr(e) {
+                                        c = self.retain_expr_for_type(t, &c)?;
+                                    }
+                                    parts.push(format!(".v{i} = {c}"));
+                                }
+                                format!("({ret_c}){{ {} }}", parts.join(", "))
+                            } else if is_borrowed_expr(expr) {
                                 self.retain_expr_for_type(&expected, &val_c)?
                             } else {
                                 val_c
@@ -1685,7 +1701,6 @@ impl CGenerator {
         writeln!(self.out, "}}").unwrap();
         Ok(())
     }
-
 }
 fn stmt_list_refs_ident(stmts: &[Stmt], name: &str) -> bool {
     stmts.iter().any(|s| stmt_refs_ident(s, name))
@@ -1856,7 +1871,9 @@ impl CGenerator {
         self.loop_arc_markers.push(self.owned_scopes.len() - 1);
         self.loop_continue_labels.push(None);
         self.define(binding.to_string(), Type::String);
-        let prev_sv = self.sv_views.insert(binding.to_string(), (p_tmp.clone(), len_tmp));
+        let prev_sv = self
+            .sv_views
+            .insert(binding.to_string(), (p_tmp.clone(), len_tmp));
         let body_returns = self.emit_block_stmts(body)?;
         if let Some(prev) = prev_sv {
             self.sv_views.insert(binding.to_string(), prev);
@@ -1946,10 +1963,7 @@ impl CGenerator {
         if body.stmts.len() != 1 {
             return Ok(false);
         }
-        let Stmt::Assign {
-            target, value, ..
-        } = &body.stmts[0]
-        else {
+        let Stmt::Assign { target, value, .. } = &body.stmts[0] else {
             return Ok(false);
         };
         let ExprKind::Index {
@@ -2049,7 +2063,11 @@ impl CGenerator {
         )
         .unwrap();
         self.write_indent();
-        writeln!(self.out, "{elem_c}* const {c_ptr} = {c_name}.data + {c_base};").unwrap();
+        writeln!(
+            self.out,
+            "{elem_c}* const {c_ptr} = {c_name}.data + {c_base};"
+        )
+        .unwrap();
         self.write_indent();
         writeln!(
             self.out,
@@ -2057,7 +2075,11 @@ impl CGenerator {
         )
         .unwrap();
         self.write_indent();
-        writeln!(self.out, "for (int64_t {j_tmp} = 0; {j_tmp} < {n_tmp}; {j_tmp}++) {{").unwrap();
+        writeln!(
+            self.out,
+            "for (int64_t {j_tmp} = 0; {j_tmp} < {n_tmp}; {j_tmp}++) {{"
+        )
+        .unwrap();
         self.indent += 1;
         self.write_indent();
         writeln!(
@@ -2140,7 +2162,9 @@ fn stmt_assigns_ident(stmt: &Stmt, name: &str) -> bool {
         }
         Stmt::While { body, .. } | Stmt::ForOf { body, .. } => block_assigns_ident(body, name),
         Stmt::ForClassic { update, body, .. } => {
-            update.as_deref().is_some_and(|u| stmt_assigns_ident(u, name))
+            update
+                .as_deref()
+                .is_some_and(|u| stmt_assigns_ident(u, name))
                 || block_assigns_ident(body, name)
         }
         _ => false,
@@ -2187,8 +2211,12 @@ fn stmt_uses_sv_safely(stmt: &Stmt, name: &str) -> bool {
             ..
         } => {
             init.as_deref().is_none_or(|s| stmt_uses_sv_safely(s, name))
-                && condition.as_ref().is_none_or(|e| expr_uses_sv_safely(e, name))
-                && update.as_deref().is_none_or(|s| stmt_uses_sv_safely(s, name))
+                && condition
+                    .as_ref()
+                    .is_none_or(|e| expr_uses_sv_safely(e, name))
+                && update
+                    .as_deref()
+                    .is_none_or(|s| stmt_uses_sv_safely(s, name))
                 && block_uses_sv_safely(body, name)
         }
         Stmt::Break { .. } => true,
@@ -2226,9 +2254,7 @@ fn expr_uses_sv_safely(expr: &Expr, name: &str) -> bool {
         ExprKind::Index { object, index } => {
             expr_uses_sv_safely(object, name) && expr_uses_sv_safely(index, name)
         }
-        ExprKind::Tuple(elems) => {
-            elems.iter().all(|e| expr_uses_sv_safely(e, name))
-        }
+        ExprKind::Tuple(elems) => elems.iter().all(|e| expr_uses_sv_safely(e, name)),
         ExprKind::ObjectLit(entries) => entries.iter().all(|(_, v)| expr_uses_sv_safely(v, name)),
         ExprKind::Template(parts) => parts.iter().all(|p| match p {
             TemplatePart::Expr { expr: e, .. } => expr_uses_sv_safely(e, name),

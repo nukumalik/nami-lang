@@ -1533,9 +1533,7 @@ impl Parser {
                     };
                     continue;
                 }
-                TokenKind::Lt
-                    if matches!(&lhs.kind, ExprKind::Ident(n) if n == "decodeJSON") =>
-                {
+                TokenKind::Lt if matches!(&lhs.kind, ExprKind::Ident(n) if n == "decodeJSON") => {
                     self.advance(); // consume `<`
                     let target_type = self.parse_type()?;
                     self.expect(&TokenKind::Gt, "`>`")?;

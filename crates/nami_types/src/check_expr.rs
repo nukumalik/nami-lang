@@ -798,7 +798,10 @@ impl TypeChecker {
                 }
             }
             ExprKind::JsonDecode { target_type, arg } => {
-                if self.imported_std_origins.get("decodeJSON").map(String::as_str)
+                if self
+                    .imported_std_origins
+                    .get("decodeJSON")
+                    .map(String::as_str)
                     != Some("std/json")
                 {
                     self.error(
@@ -809,9 +812,7 @@ impl TypeChecker {
                 let arg_ty = self.check_expr(arg);
                 if arg_ty != Type::Unknown && arg_ty != Type::String {
                     self.error(
-                        format!(
-                            "`decodeJSON<T>` expects `string`, found `{arg_ty}`"
-                        ),
+                        format!("`decodeJSON<T>` expects `string`, found `{arg_ty}`"),
                         arg.span,
                     );
                 }
@@ -822,7 +823,10 @@ impl TypeChecker {
                 // Direct JSON encoding: `encodeJSON(value)` accepts primitives, structs, arrays, maps, optionals
                 if let ExprKind::Ident(name) = &callee.kind
                     && name == "encodeJSON"
-                    && self.imported_std_origins.get("encodeJSON").map(String::as_str)
+                    && self
+                        .imported_std_origins
+                        .get("encodeJSON")
+                        .map(String::as_str)
                         == Some("std/json")
                 {
                     if args.len() != 1 {

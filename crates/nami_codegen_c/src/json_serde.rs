@@ -620,11 +620,7 @@ static bool nami_jd_skip_value(const char** pp, const char** err, int depth) {
                     writeln!(buf, "        nami_str_release(item);").unwrap();
                 }
                 writeln!(buf, "        nami_jd_skip_ws(pp);").unwrap();
-                writeln!(
-                    buf,
-                    "        if (**pp == ',') {{ (*pp)++; continue; }}"
-                )
-                .unwrap();
+                writeln!(buf, "        if (**pp == ',') {{ (*pp)++; continue; }}").unwrap();
                 writeln!(
                     buf,
                     "        if (**pp == ']') {{ (*pp)++; *out = arr; return true; }}"
@@ -688,11 +684,7 @@ static bool nami_jd_skip_value(const char** pp, const char** err, int depth) {
                     writeln!(buf, "        nami_str_release(mv);").unwrap();
                 }
                 writeln!(buf, "        nami_jd_skip_ws(pp);").unwrap();
-                writeln!(
-                    buf,
-                    "        if (**pp == ',') {{ (*pp)++; continue; }}"
-                )
-                .unwrap();
+                writeln!(buf, "        if (**pp == ',') {{ (*pp)++; continue; }}").unwrap();
                 writeln!(
                     buf,
                     "        if (**pp == '}}') {{ (*pp)++; *out = m; return true; }}"
@@ -751,15 +743,16 @@ static bool nami_jd_skip_value(const char** pp, const char** err, int depth) {
                         let fkey = json_c_key(fty);
                         let flen = fname.len();
                         let cond_kw = if idx == 0 { "if" } else { "else if" };
-                        let rel_field = self.release_stmt_for_type(fty, &format!("obj.{fname}"))?.unwrap_or_default();
+                        let rel_field = self
+                            .release_stmt_for_type(fty, &format!("obj.{fname}"))?
+                            .unwrap_or_default();
                         writeln!(
                             buf,
                             "        {cond_kw} (klen == {flen} && memcmp(kptr, \"{fname}\", {flen}) == 0) {{"
                         )
                         .unwrap();
                         if !rel_field.is_empty() {
-                            writeln!(buf, "            if (seen_{idx}) {{ {rel_field} }}")
-                                .unwrap();
+                            writeln!(buf, "            if (seen_{idx}) {{ {rel_field} }}").unwrap();
                         }
                         writeln!(
                             buf,
@@ -777,16 +770,8 @@ static bool nami_jd_skip_value(const char** pp, const char** err, int depth) {
                     writeln!(buf, "        if (kheap) free(kheap);").unwrap();
                     writeln!(buf, "        if (!ok) {{ {rel_obj} return false; }}").unwrap();
                     writeln!(buf, "        nami_jd_skip_ws(pp);").unwrap();
-                    writeln!(
-                        buf,
-                        "        if (**pp == ',') {{ (*pp)++; continue; }}"
-                    )
-                    .unwrap();
-                    writeln!(
-                        buf,
-                        "        if (**pp == '}}') {{ (*pp)++; break; }}"
-                    )
-                    .unwrap();
+                    writeln!(buf, "        if (**pp == ',') {{ (*pp)++; continue; }}").unwrap();
+                    writeln!(buf, "        if (**pp == '}}') {{ (*pp)++; break; }}").unwrap();
                     writeln!(
                         buf,
                         "        {rel_obj} *err = \"expected ',' or '}}' in JSON object\"; return false;"
