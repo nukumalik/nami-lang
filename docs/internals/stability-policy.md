@@ -1,6 +1,8 @@
+[Docs Home](../README.md) / Internals / Stability Policy
+
 # Nami `v1.x` Stability Policy
 
-This document defines the stability guarantees for Nami across the `v1.x` release series (starting once `v1.0.0` is tagged).
+This document defines the stability guarantees for Nami across the `v1.x` release series (starting with `v1.0.0`).
 
 ## Core Commitment
 
@@ -36,3 +38,7 @@ When an API must be superseded before `v2.0`:
 
 - Internal C11 ABI/symbol names emitted by `nami_codegen_c` (unless explicitly exported).
 - Experimental compiler flags or future targets (`--target=js`, `--target=wasm`, mobile cross-compilation) introduced after `v1.0`.
+
+---
+
+[← Contributing](contributing.md) | [Docs Home](../README.md) | [Next: Benchmarks (22 Suites) →](../09-benchmarks.md)
