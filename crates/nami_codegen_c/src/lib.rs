@@ -11,6 +11,7 @@ mod http_runtime;
 mod json_runtime;
 mod runtime;
 mod stmt;
+mod time_runtime;
 #[cfg(test)]
 mod tests;
 
@@ -713,6 +714,7 @@ impl CGenerator {
         let uses_path = used.path;
         let uses_strings_utf8 = used.strings_utf8;
         let uses_math = used.math;
+        let uses_time = used.time;
         let uses_file_exists = used.file_exists;
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
@@ -1437,6 +1439,9 @@ impl CGenerator {
         }
         if uses_math {
             self.emit_math_runtime();
+        }
+        if uses_time {
+            self.emit_time_runtime();
         }
         if uses_file_exists {
             writeln!(

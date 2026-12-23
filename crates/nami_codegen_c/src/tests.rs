@@ -1607,3 +1607,31 @@ function main(): void {
     );
     assert!(stderr.contains("ARC_LIVE=0"), "stderr: {stderr}");
 }
+
+#[test]
+fn std_time_helpers() {
+    let src = r#"
+import { println } from "std/io"
+import { nowMs, nowSec, monotonicMs, sleepMs, formatISO, formatTime } from "std/time"
+function main(): void {
+  println(formatISO(0))
+  println(formatISO(1700000000123))
+  println(formatISO(-1))
+  println(formatTime(0, "%Y/%m/%d"))
+  println(`empty=[${formatTime(0, "")}]`)
+  println(nowMs() > 0)
+  println(nowSec() > 0)
+  const t0 = monotonicMs()
+  sleepMs(20)
+  const t1 = monotonicMs()
+  println(t1 >= t0)
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_time", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "1970-01-01T00:00:00.000Z\n2023-11-14T22:13:20.123Z\n1969-12-31T23:59:59.999Z\n1970/01/01\nempty=[]\ntrue\ntrue\ntrue"
+    );
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
