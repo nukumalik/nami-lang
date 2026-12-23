@@ -254,7 +254,7 @@ fn main() {
                 (
                     "main.nm",
                     format!(
-                        "function greet(name: string): string {{\n  return `Hello, ${{name}}!`\n}}\n\nfunction main(): void {{\n  println(greet(\"{proj_name}\"))\n}}\n\ntest \"greet works\" {{\n  assertEq(greet(\"Nami\"), \"Hello, Nami!\")\n}}\n"
+                        "import {{ println }} from \"std/io\"\n\nfunction greet(name: string): string {{\n  return `Hello, ${{name}}!`\n}}\n\nfunction main(): void {{\n  println(greet(\"{proj_name}\"))\n}}\n\ntest \"greet works\" {{\n  assertEq(greet(\"Nami\"), \"Hello, Nami!\")\n}}\n"
                     ),
                 ),
                 (".gitignore", "/target\n*.out\n".to_string()),

@@ -5,6 +5,7 @@ use nami_types::check;
 #[test]
 fn emits_c_for_hello_nm() {
     let src = r#"
+import { println } from "std/io"
 function add(a: int, b: int): int {
   return a + b
 }
@@ -27,6 +28,7 @@ function main(): void {
 #[test]
 fn emits_println_for_string_bool_and_float() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const msg = "halo\nnami"
   const ok = true
@@ -62,6 +64,7 @@ function greeting(name: string): string {
 #[test]
 fn emits_go_style_error_handling_and_coalesce() {
     let src = r#"
+import { println } from "std/io"
 function parseAge(input: string): [int, Error?] {
   const n = toInt(input)
   if (n == null) {
@@ -96,6 +99,7 @@ function main(): void {
 #[test]
 fn emits_conversion_builtins() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const i = toInt(3.9)
   const f = toFloat("3.5") ?? 0.0
@@ -116,6 +120,7 @@ function main(): void {
 #[test]
 fn emits_struct_typedef_and_object_literal() {
     let src = r#"
+import { println } from "std/io"
 type User = {
   id: int
   name: string
@@ -137,6 +142,7 @@ function main(): void {
 #[test]
 fn emits_extension_methods_value_and_pointer_self() {
     let src = r#"
+import { println } from "std/io"
 type User = {
   id!: int
   name: string
@@ -178,6 +184,7 @@ function main(): void {
 #[test]
 fn emits_discriminated_union_and_switch_c() {
     let src = r#"
+import { println } from "std/io"
 type ApiResult =
   | { ok: true, value: string }
   | { ok: false, error: string }
@@ -237,6 +244,7 @@ fn run_with_arc_debug(test_name: &str, src: &str) -> (String, String, bool) {
 #[test]
 fn arc_strings_have_zero_leaks_under_debug_counter() {
     let src = r#"
+import { println } from "std/io"
 function makeGreeting(name: string, n: int): string {
   let msg = `Hello, ${name} #${n}`
   msg = `${msg}!`
@@ -262,6 +270,7 @@ function main(): void {
 #[test]
 fn arc_string_array_join_concat_and_loop_break_continue_have_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   let items: string[] = []
   for (let i = 0; i < 20; i = i + 1) {
@@ -288,6 +297,7 @@ function main(): void {
 #[test]
 fn arc_nested_structs_unions_arrays_and_maps_have_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
 type Profile = {
   name: string,
   tags: string[],
@@ -339,6 +349,7 @@ function main(): void {
 #[test]
 fn arc_ref_type_cycle_and_weak_expiration_have_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
 ref type Node = {
   name: string,
   child?: Node,
@@ -392,6 +403,9 @@ function main(): void {
 #[test]
 fn json_parse_stringify_and_errors_have_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
+import { exit } from "std/os"
+import { parseJSON, toJSON } from "std/json"
 function main(): void {
   const [doc, err] = parseJSON("{\"name\":\"Nami\",\"ok\":true,\"pi\":3.5,\"empty\":null,\"tags\":[\"fast\",\"safe\"],\"esc\":\"a\\nb\\t\\\"c\\\"\"}")
   if (err != null) {
@@ -460,6 +474,9 @@ function main(): void {
 #[test]
 fn os_helpers_have_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
+import { writeFile, fileExists, removeFile } from "std/fs"
+import { env, cwd, exit } from "std/os"
 function main(): void {
   const path = "/tmp/nami_os_helper_test_file.txt"
   const [ok, werr] = writeFile(path, "hi")
@@ -495,6 +512,9 @@ function main(): void {
 #[test]
 fn json_edge_cases_have_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
+import { exit } from "std/os"
+import { parseJSON, toJSON } from "std/json"
 function main(): void {
   const [u, uerr] = parseJSON("{\"emoji\":\"\\uD83D\\uDE00\",\"dup\":1,\"dup\":2,\"exp\":1e2,\"neg\":-42}")
   if (uerr != null) {
@@ -542,6 +562,7 @@ function main(): void {
 #[test]
 fn builtin_scan_ignores_string_literals_and_remove_file_error() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const s = "parseJSON readFile writeFile cwd"
   println(s)
@@ -555,6 +576,8 @@ function main(): void {
     assert!(!c.contains("nami_getcwd"));
 
     let err_src = r#"
+import { println } from "std/io"
+import { removeFile } from "std/fs"
 function main(): void {
   const [ok, err] = removeFile("/tmp/nami_definitely_missing_xyz_9999.txt")
   if (err != null) {
@@ -574,6 +597,7 @@ function main(): void {
 #[test]
 fn weak_reassignment_and_string_replace_overflow_safe() {
     let src = r#"
+import { println } from "std/io"
 ref type Item = { name: string }
 
 function main(): void {
@@ -601,6 +625,7 @@ function main(): void {
 #[test]
 fn division_by_zero_panics_cleanly() {
     let src = r#"
+import { println } from "std/io"
 function safeDiv(a: int, b: int): int {
   return a / b
 }
@@ -620,6 +645,7 @@ function main(): void {
 #[test]
 fn emits_arrays_bounds_check_and_for_loops() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const nums: int[] = [10, 20, 30]
   for (const n of nums) {
@@ -697,6 +723,7 @@ test "failing test" {
 #[test]
 fn fixed_width_numeric_types_run_and_convert() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const a: i32 = 42
   const b: i32 = 8
@@ -753,6 +780,7 @@ function main(): void {
 #[test]
 fn fixed_width_numeric_mismatch_is_rejected() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const a: i32 = 10
   const b: int = 20
@@ -767,6 +795,8 @@ function main(): void {
 #[test]
 fn http_get_and_post_compile_and_report_errors_cleanly() {
     let src = r#"
+import { println } from "std/io"
+import { httpGet, httpPost } from "std/http"
 function main(): void {
   const [body, err] = httpGet("ftp://invalid.local/test")
   if (err != null) {
@@ -818,6 +848,7 @@ function main(): void {
 #[test]
 fn first_class_closures_capture_pass_return_with_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
 function apply(f: (int) => int, x: int): int {
   return f(x)
 }
@@ -878,6 +909,7 @@ function main(): void {
 #[test]
 fn format_specifiers_run_ub_free_with_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const pi = 3.14159
   println(`pi=${pi:.2f} z=${3.5:07.2f}`)
@@ -938,6 +970,7 @@ function main(): void {
 #[test]
 fn primitive_and_default_switch_run_with_zero_leaks() {
     let src = r#"
+import { println } from "std/io"
 type Res =
   | { ok: true, value: string }
   | { ok: false, error: string }
@@ -1028,6 +1061,7 @@ function main(): void {
 #[test]
 fn extern_c_links_libm_and_runs_cleanly() {
     let src = r#"
+import { println } from "std/io"
 extern "C" {
   header: "math.h"
   link: "m"
@@ -1111,6 +1145,7 @@ void free_box(void* p) { free(p); }
     .unwrap();
 
     let src = r#"
+import { println } from "std/io"
 extern "C" {
   function greet_c(who: string): string
   function maybe_msg(flag: i32): string?
@@ -1179,6 +1214,9 @@ fn async_await_concurrent_worker_pool_has_zero_leaks() {
 
     let src = format!(
         r#"
+import {{ println }} from "std/io"
+import {{ readFileAsync }} from "std/fs"
+import {{ sleepAsync }} from "std/time"
 async function addAsync(a: int, b: int): Promise<int> {{
   return a + b
 }}
@@ -1248,6 +1286,7 @@ async function main(): Promise<void> {{
 #[test]
 fn arc_last_use_move_elides_redundant_retain_and_release() {
     let src = r#"
+import { println } from "std/io"
 function movedOnly(name: string): void {
   const a = `hello ${name}`
   const b = a

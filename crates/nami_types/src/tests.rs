@@ -9,6 +9,7 @@ fn check_src(src: &str) -> Result<(), Vec<TypeError>> {
 #[test]
 fn accepts_hello_nm() {
     let src = r#"
+import { println } from "std/io"
 function add(a: int, b: int): int {
   return a + b;
 }
@@ -35,6 +36,7 @@ function bad(): float {
 #[test]
 fn enforces_const_vs_let() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   let count = 0;
   count = count + 1;
@@ -56,6 +58,7 @@ function main(): void {
 #[test]
 fn enforces_go_style_error_narrowing() {
     let bad = r#"
+import { println } from "std/io"
 function parseAge(input: string): [int, Error?] {
   const n = toInt(input);
   if (n == null) {
@@ -73,6 +76,7 @@ function main(): void {
     assert!(errs[0].message.contains("before checking error `err`"));
 
     let ok = r#"
+import { println } from "std/io"
 function parseAge(input: string): [int, Error?] {
   const n = toInt(input);
   if (n == null) {
@@ -96,6 +100,7 @@ function main(): void {
 #[test]
 fn rejects_member_access_on_nullable_without_check() {
     let src = r#"
+import { println } from "std/io"
 function show(err: Error?): void {
   println(err.message);
 }
@@ -107,6 +112,7 @@ function show(err: Error?): void {
 #[test]
 fn supports_null_coalesce_and_forward_calls() {
     let src = r#"
+import { println } from "std/io"
 function main(): void {
   const n = toInt("42") ?? 0;
   println(double(n));
@@ -140,6 +146,7 @@ function bad(n: int?): string {
 #[test]
 fn checks_type_conversion_builtins() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   const a = toInt("42") ?? 0
   const b = toInt(3.9)
@@ -160,6 +167,7 @@ function main(): void {
 
     // Strict `!` rejects non-bool
     let bad_bang = r#"
+import { println } from "std/io"
 function main(): void {
   const x = !1
   println(x)
@@ -179,6 +187,7 @@ function main(): void {
 #[test]
 fn checks_structs_optional_fields_and_deep_const() {
     let ok = r#"
+import { println } from "std/io"
 type User = {
   id: int
   name: string
@@ -215,6 +224,7 @@ function main(): void {
 #[test]
 fn checks_auto_inferred_methods_and_immutable_fields() {
     let ok = r#"
+import { println } from "std/io"
 type User = {
   id!: int
   name: string
@@ -284,6 +294,7 @@ function User.resetId(self): void {
 #[test]
 fn checks_discriminated_union_and_exhaustive_switch() {
     let ok = r#"
+import { println } from "std/io"
 type ApiResult =
   | { ok: true, value: string }
   | { ok: false, error: string }
@@ -321,6 +332,7 @@ function handle(res: ApiResult): string {
 #[test]
 fn checks_arrays_indexing_and_for_loops() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   let nums: int[] = [10, 20, 30]
   nums[0] = 99
@@ -349,6 +361,7 @@ function main(): void {
 #[test]
 fn checks_dynamic_arrays_and_break_continue() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   let nums: int[] = [1, 2]
   nums.push(3)
@@ -384,6 +397,7 @@ function main(): void {
 #[test]
 fn checks_extended_array_methods() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   let nums: int[] = [1, 2, 3]
   const empty = nums.isEmpty()
@@ -416,6 +430,7 @@ function main(): void {
 #[test]
 fn checks_error_propagation_and_optional_chaining() {
     let ok = r#"
+import { println } from "std/io"
 type User = {
   id!: int
   name: string
@@ -465,6 +480,7 @@ function main(): void {
 
     // `?` in a `void` function must fail
     let bad_try = r#"
+import { println } from "std/io"
 function main(): void {
   const n = toInt("1")?
   println(n)
@@ -485,6 +501,7 @@ function get(u: User): string {
 #[test]
 fn checks_structural_interfaces() {
     let ok = r#"
+import { println } from "std/io"
 interface Named {
   name: string
   greet(self): string
@@ -511,6 +528,7 @@ function main(): void {
     assert!(check_src(ok).is_ok());
 
     let missing_method = r#"
+import { println } from "std/io"
 interface Named {
   name: string
   greet(self): string
@@ -536,6 +554,7 @@ function main(): void {
 #[test]
 fn checks_higher_order_array_methods_with_arrow_functions() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   const nums: int[] = [1, 2, 3, 4]
   const factor = 10
@@ -550,6 +569,7 @@ function main(): void {
     assert!(check_src(ok).is_ok());
 
     let bad_filter = r#"
+import { println } from "std/io"
 function main(): void {
   const nums: int[] = [1, 2, 3]
   const bad = nums.filter(x => x + 1)
@@ -563,6 +583,7 @@ function main(): void {
 #[test]
 fn checks_string_methods() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   const s = "  Hello, Nami!  "
   const t = s.trim()
@@ -579,6 +600,7 @@ function main(): void {
     assert!(check_src(ok).is_ok());
 
     let bad = r#"
+import { println } from "std/io"
 function main(): void {
   const s = "hi"
   const b = s.includes(123)
@@ -591,6 +613,7 @@ function main(): void {
 #[test]
 fn checks_maps_and_nested_maps() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   let scores: Map<string, int> = {}
   scores.set("alice", 95)
@@ -637,6 +660,7 @@ function main(): void {
 #[test]
 fn monomorphizes_generics_and_checks_bounds() {
     let ok = r#"
+import { println } from "std/io"
 interface Named {
   name: string
 }
@@ -671,6 +695,7 @@ function main(): void {
     assert!(check(&mono).is_ok());
 
     let bad_bound = r#"
+import { println } from "std/io"
 interface Named {
   name: string
 }
@@ -697,6 +722,7 @@ function main(): void {
 #[test]
 fn checks_ref_type_and_weak_references() {
     let ok_src = r#"
+import { println } from "std/io"
 ref type Node = {
   name: string,
   child?: Node,
@@ -751,6 +777,9 @@ function main(): void {
 #[test]
 fn checks_json_builtins() {
     let src = r#"
+import { println } from "std/io"
+import { exit } from "std/os"
+import { parseJSON, toJSON } from "std/json"
 function main(): void {
   const [doc, err] = parseJSON("{\"name\":\"Nami\",\"ok\":true,\"scores\":[1,2,3]}")
   if (err != null) {
@@ -779,6 +808,7 @@ function main(): void {
 #[test]
 fn validates_template_format_specifiers() {
     let ok = r#"
+import { println } from "std/io"
 function main(): void {
   const pi: float = 3.14159
   const f: f32 = 1.5
@@ -906,6 +936,7 @@ function f(r: Res): int {
 #[test]
 fn validates_extern_c_signatures_and_ptr_narrowing() {
     let ok = r#"
+import { println } from "std/io"
 extern "C" {
   header: "math.h"
   link: "m"
@@ -935,6 +966,7 @@ function main(): void {
 
     // Passing `ptr?` to `ptr` without null check fails
     let bad_ptr_uncheck = r#"
+import { println } from "std/io"
 extern "C" {
   function make_box(v: int): ptr?
   function read_box(p: ptr): int
@@ -971,6 +1003,9 @@ function main(): void {
 #[test]
 fn validates_async_await_and_promise_types() {
     let ok = r#"
+import { println } from "std/io"
+import { readFileAsync } from "std/fs"
+import { sleepAsync } from "std/time"
 async function fetchNum(): Promise<int> {
   return 42
 }
@@ -1005,6 +1040,7 @@ function main(): void {
 
     // Passing Promise<int> where int expected fails
     let bad_unawaited = r#"
+import { println } from "std/io"
 async function fetchNum(): Promise<int> { return 1 }
 function takeInt(n: int): void { println(n) }
 async function main(): Promise<void> {

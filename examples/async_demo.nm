@@ -1,3 +1,7 @@
+import { println } from "std/io"
+import { readFileAsync } from "std/fs"
+import { sleepAsync } from "std/time"
+
 async function compute(a: int, b: int): Promise<int> {
   return a + b
 }

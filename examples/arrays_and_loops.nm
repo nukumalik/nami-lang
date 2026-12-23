@@ -1,3 +1,5 @@
+import { println } from "std/io"
+
 function sumArray(nums: int[]): int {
   let total = 0
   for (const n of nums) {

@@ -1,3 +1,7 @@
+import { println } from "std/io"
+import { readFile, writeFile } from "std/fs"
+import { args, exit } from "std/os"
+
 function main(): void {
   const argv = args()
   println(`argc=${argv.length}`)

@@ -30,6 +30,11 @@ fn all_examples_pass_check_and_run() {
             String::from_utf8_lossy(&check_out.stderr)
         );
 
+        // Long-running server example is type-checked only here (round-trip tested in nami_codegen_c).
+        if path.file_name().and_then(|s| s.to_str()) == Some("http_server.nm") {
+            continue;
+        }
+
         let run_out = Command::new(nami_bin())
             .arg("run")
             .arg(&path)

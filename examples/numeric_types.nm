@@ -1,3 +1,5 @@
+import { println } from "std/io"
+
 function main(): void {
   const a: i32 = 42
   const b: i32 = 8

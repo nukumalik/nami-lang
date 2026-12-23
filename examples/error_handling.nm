@@ -1,3 +1,5 @@
+import { println } from "std/io"
+
 function parseAge(input: string): [int, Error?] {
   const n = toInt(input)
   if (n == null) {

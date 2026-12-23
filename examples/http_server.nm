@@ -1,0 +1,32 @@
+import { println } from "std/io"
+import { serveOn, textResponse, jsonResponse, statusResponse, HttpRequest, HttpResponse } from "std/http"
+import { parseJSON, toJSON } from "std/json"
+import { exit } from "std/os"
+
+function handleRequest(req: HttpRequest): HttpResponse {
+  if (req.path == "/health") {
+    return jsonResponse(200, `{"ok":true}`)
+  }
+  if (req.path == "/hello") {
+    const query = req.query
+    return textResponse(200, `Hello from Nami! query=${query}`)
+  }
+  if (req.path == "/echo" && req.method == "POST") {
+    const [doc, err] = parseJSON(req.body)
+    if (err != null) {
+      return jsonResponse(400, `{"error":"invalid JSON"}`)
+    }
+    return jsonResponse(200, toJSON(doc))
+  }
+  return statusResponse(404)
+}
+
+function main(): void {
+  const port = 8080
+  println(`Listening on http://127.0.0.1:${port}`)
+  const [ok, err] = serveOn("127.0.0.1", port, (req: HttpRequest) => handleRequest(req))
+  if (err != null) {
+    println(`server error: ${err.message}`)
+    exit(1)
+  }
+}
