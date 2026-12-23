@@ -635,37 +635,75 @@ impl CGenerator {
                             if let Some(spec_str) = format {
                                 let spec = parse_format_spec(spec_str)
                                     .map_err(|e| CodegenError { message: e })?;
-                                let tmp = self.next_tmp("tfmt");
                                 match spec {
                                     FormatKind::FixedFloat {
                                         width,
                                         precision,
                                         zero_pad,
                                     } => {
-                                        let w = width.unwrap_or(0);
-                                        let zp = if zero_pad { 1 } else { 0 };
-                                        self.write_indent();
-                                        writeln!(
-                                            self.out,
-                                            "const nami_str_t {tmp} = nami_fmt_float((double)({expr_c}), {w}, {precision}, {zp});"
-                                        )
-                                        .unwrap();
+                                        fmt_buf.push('%');
+                                        if zero_pad {
+                                            fmt_buf.push('0');
+                                        }
+                                        if let Some(w) = width {
+                                            write!(fmt_buf, "{w}").unwrap();
+                                        }
+                                        write!(fmt_buf, ".{precision}f").unwrap();
+                                        args.push(format!("(double)({expr_c})"));
                                     }
-                                    FormatKind::IntDec { width, zero_pad }
-                                    | FormatKind::IntHex {
-                                        width, zero_pad, ..
+                                    FormatKind::IntDec { width, zero_pad } => {
+                                        fmt_buf.push('%');
+                                        if zero_pad {
+                                            fmt_buf.push('0');
+                                        }
+                                        if let Some(w) = width {
+                                            write!(fmt_buf, "{w}").unwrap();
+                                        }
+                                        fmt_buf.push_str("\" PRId64 \"");
+                                        args.push(format!("(int64_t)({expr_c})"));
                                     }
-                                    | FormatKind::IntOct { width, zero_pad }
-                                    | FormatKind::IntBin { width, zero_pad } => {
-                                        let (base, upper) = match spec {
-                                            FormatKind::IntDec { .. } => (10, 0),
-                                            FormatKind::IntHex { upper, .. } => {
-                                                (16, if upper { 1 } else { 0 })
-                                            }
-                                            FormatKind::IntOct { .. } => (8, 0),
-                                            FormatKind::IntBin { .. } => (2, 0),
-                                            _ => unreachable!(),
+                                    FormatKind::IntHex {
+                                        width,
+                                        zero_pad,
+                                        upper,
+                                    } => {
+                                        fmt_buf.push('%');
+                                        if zero_pad {
+                                            fmt_buf.push('0');
+                                        }
+                                        if let Some(w) = width {
+                                            write!(fmt_buf, "{w}").unwrap();
+                                        }
+                                        fmt_buf.push_str(if upper {
+                                            "\" PRIX64 \""
+                                        } else {
+                                            "\" PRIx64 \""
+                                        });
+                                        let masked = match ty {
+                                            Type::U8 => format!("(uint64_t)(uint8_t)({expr_c})"),
+                                            Type::I32 => format!("(uint64_t)(uint32_t)({expr_c})"),
+                                            _ => format!("(uint64_t)({expr_c})"),
                                         };
+                                        args.push(masked);
+                                    }
+                                    FormatKind::IntOct { width, zero_pad } => {
+                                        fmt_buf.push('%');
+                                        if zero_pad {
+                                            fmt_buf.push('0');
+                                        }
+                                        if let Some(w) = width {
+                                            write!(fmt_buf, "{w}").unwrap();
+                                        }
+                                        fmt_buf.push_str("\" PRIo64 \"");
+                                        let masked = match ty {
+                                            Type::U8 => format!("(uint64_t)(uint8_t)({expr_c})"),
+                                            Type::I32 => format!("(uint64_t)(uint32_t)({expr_c})"),
+                                            _ => format!("(uint64_t)({expr_c})"),
+                                        };
+                                        args.push(masked);
+                                    }
+                                    FormatKind::IntBin { width, zero_pad } => {
+                                        let tmp = self.next_tmp("tfmt");
                                         let w = width.unwrap_or(0);
                                         let zp = if zero_pad { 1 } else { 0 };
                                         let bit_width = match ty {
@@ -676,15 +714,14 @@ impl CGenerator {
                                         self.write_indent();
                                         writeln!(
                                             self.out,
-                                            "const nami_str_t {tmp} = nami_fmt_int((int64_t)({expr_c}), {base}, {upper}, {w}, {zp}, {bit_width});"
+                                            "const nami_str_t {tmp} = nami_fmt_int((int64_t)({expr_c}), 2, 0, {w}, {zp}, {bit_width});"
                                         )
                                         .unwrap();
+                                        fmt_buf.push_str("%s");
+                                        args.push(format!("{tmp}.ptr"));
+                                        self.track_owned_var(tmp, Type::String);
                                     }
                                 }
-                                fmt_buf.push_str("%s");
-                                args.push(format!("{tmp}.ptr"));
-                                // Note: inline temp tracked in outer scope if supported
-                                self.track_owned_var(tmp, Type::String);
                             } else {
                                 match ty {
                                     Type::Int => {

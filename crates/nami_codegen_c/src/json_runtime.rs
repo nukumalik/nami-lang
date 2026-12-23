@@ -137,6 +137,12 @@ static inline nami_opt_JsonValue_t JsonValue_get(JsonValue v, nami_str_t key) {
                 }
                 idx = (idx + 1) & (size_t)mask;
             }
+        } else {
+            for (int64_t i = 0; i < v->length; i++) {
+                if (strcmp(v->data.obj.keys[i].ptr, key.ptr) == 0) {
+                    return (nami_opt_JsonValue_t){ .has_value = true, .value = v->data.obj.vals[i] };
+                }
+            }
         }
     }
     return (nami_opt_JsonValue_t){ .has_value = false, .value = NULL };
@@ -161,9 +167,11 @@ static inline void nami_json_arr_push(JsonValue arr, JsonValue item) {
 }
 
 static inline void nami_json_obj_set(JsonValue obj, nami_str_t key, JsonValue val) {
+    uint64_t h = 0;
     if (obj->data.obj.bucket_cap > 0 && obj->data.obj.buckets) {
+        h = nami_json_hash(key.ptr);
         uint64_t mask = (uint64_t)(obj->data.obj.bucket_cap - 1);
-        size_t idx = (size_t)(nami_json_hash(key.ptr) & mask);
+        size_t idx = (size_t)(h & mask);
         while (true) {
             int64_t slot = obj->data.obj.buckets[idx];
             if (slot == -1) break;
@@ -174,6 +182,15 @@ static inline void nami_json_obj_set(JsonValue obj, nami_str_t key, JsonValue va
                 return;
             }
             idx = (idx + 1) & (size_t)mask;
+        }
+    } else {
+        for (int64_t i = 0; i < obj->length; i++) {
+            if (strcmp(obj->data.obj.keys[i].ptr, key.ptr) == 0) {
+                nami_str_release(key);
+                JsonValue_release(&obj->data.obj.vals[i]);
+                obj->data.obj.vals[i] = val;
+                return;
+            }
         }
     }
     if (obj->length >= obj->data.obj.cap) {
@@ -189,12 +206,15 @@ static inline void nami_json_obj_set(JsonValue obj, nami_str_t key, JsonValue va
     obj->data.obj.keys[new_slot] = key;
     obj->data.obj.vals[new_slot] = val;
     obj->length++;
-    if (obj->data.obj.bucket_cap == 0 || obj->length * 10 >= obj->data.obj.bucket_cap * 7) {
-        int64_t nbcap = obj->data.obj.bucket_cap == 0 ? 16 : obj->data.obj.bucket_cap * 2;
-        nami_json_obj_rehash(obj, nbcap);
+    if (obj->data.obj.bucket_cap == 0) {
+        if (obj->length > 8) {
+            nami_json_obj_rehash(obj, 16);
+        }
+    } else if (obj->length * 10 >= obj->data.obj.bucket_cap * 7) {
+        nami_json_obj_rehash(obj, obj->data.obj.bucket_cap * 2);
     } else {
         uint64_t mask = (uint64_t)(obj->data.obj.bucket_cap - 1);
-        size_t idx = (size_t)(nami_json_hash(key.ptr) & mask);
+        size_t idx = (size_t)(h & mask);
         while (obj->data.obj.buckets[idx] != -1) idx = (idx + 1) & (size_t)mask;
         obj->data.obj.buckets[idx] = new_slot;
     }
@@ -204,16 +224,35 @@ typedef struct {
     char* data;
     size_t len;
     size_t cap;
+    char stack[256];
 } nami_jbuf_t;
+
+static inline void nami_jbuf_init(nami_jbuf_t* b) {
+    b->data = b->stack;
+    b->len = 0;
+    b->cap = sizeof(b->stack);
+}
+
+static inline void nami_jbuf_free(nami_jbuf_t* b) {
+    if (b->data != b->stack) free(b->data);
+}
 
 static inline void nami_jbuf_reserve(nami_jbuf_t* b, size_t extra) {
     if (b->len + extra + 1 <= b->cap) return;
     size_t ncap = b->cap == 0 ? 64 : b->cap;
     while (ncap < b->len + extra + 1) ncap *= 2;
-    char* nd = (char*)realloc(b->data, ncap);
-    if (!nd) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
-    b->data = nd;
-    b->cap = ncap;
+    if (b->data == b->stack) {
+        char* nd = (char*)malloc(ncap);
+        if (!nd) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        if (b->len > 0) memcpy(nd, b->stack, b->len);
+        b->data = nd;
+        b->cap = ncap;
+    } else {
+        char* nd = (char*)realloc(b->data, ncap);
+        if (!nd) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        b->data = nd;
+        b->cap = ncap;
+    }
 }
 
 static inline void nami_jbuf_push(nami_jbuf_t* b, char ch) {
@@ -295,7 +334,31 @@ static bool nami_jp_parse_str_raw(nami_jparser_t* jp, nami_str_t* out) {
         return false;
     }
     jp->p++;
-    nami_jbuf_t buf = { NULL, 0, 0 };
+    const char* start = jp->p;
+    const char* scan = start;
+    while (scan < jp->end) {
+        unsigned char c = (unsigned char)*scan;
+        if (c == '"') {
+            size_t len = (size_t)(scan - start);
+            char* sbuf = NULL;
+            nami_str_t s = nami_str_alloc(len + 1, &sbuf);
+            if (sbuf) {
+                if (len > 0) memcpy(sbuf, start, len);
+                sbuf[len] = '\0';
+            }
+            jp->p = scan + 1;
+            *out = s;
+            return true;
+        }
+        if (c == '\\' || c < 0x20) break;
+        scan++;
+    }
+    nami_jbuf_t buf;
+    nami_jbuf_init(&buf);
+    if (scan > start) {
+        nami_jbuf_append_mem(&buf, start, (size_t)(scan - start));
+        jp->p = scan;
+    }
     while (jp->p < jp->end) {
         unsigned char ch = (unsigned char)*jp->p++;
         if (ch == '"') {
@@ -305,18 +368,18 @@ static bool nami_jp_parse_str_raw(nami_jparser_t* jp, nami_str_t* out) {
                 if (buf.len > 0) memcpy(sbuf, buf.data, buf.len);
                 sbuf[buf.len] = '\0';
             }
-            free(buf.data);
+            nami_jbuf_free(&buf);
             *out = s;
             return true;
         }
         if (ch < 0x20) {
-            free(buf.data);
+            nami_jbuf_free(&buf);
             jp->err = "unescaped control character in JSON string";
             return false;
         }
         if (ch == '\\') {
             if (jp->p >= jp->end) {
-                free(buf.data);
+                nami_jbuf_free(&buf);
                 jp->err = "unterminated escape sequence in JSON string";
                 return false;
             }
@@ -333,7 +396,7 @@ static bool nami_jp_parse_str_raw(nami_jparser_t* jp, nami_str_t* out) {
                 case 'u': {
                     uint32_t cp = 0;
                     if (!nami_jp_hex4(jp, &cp)) {
-                        free(buf.data);
+                        nami_jbuf_free(&buf);
                         jp->err = "invalid \\u escape in JSON string";
                         return false;
                     }
@@ -342,18 +405,18 @@ static bool nami_jp_parse_str_raw(nami_jparser_t* jp, nami_str_t* out) {
                             jp->p += 2;
                             uint32_t low = 0;
                             if (!nami_jp_hex4(jp, &low) || low < 0xDC00 || low > 0xDFFF) {
-                                free(buf.data);
+                                nami_jbuf_free(&buf);
                                 jp->err = "invalid unicode surrogate pair in JSON string";
                                 return false;
                             }
                             cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
                         } else {
-                            free(buf.data);
+                            nami_jbuf_free(&buf);
                             jp->err = "unpaired unicode high surrogate in JSON string";
                             return false;
                         }
                     } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
-                        free(buf.data);
+                        nami_jbuf_free(&buf);
                         jp->err = "unpaired unicode low surrogate in JSON string";
                         return false;
                     }
@@ -361,7 +424,7 @@ static bool nami_jp_parse_str_raw(nami_jparser_t* jp, nami_str_t* out) {
                     break;
                 }
                 default:
-                    free(buf.data);
+                    nami_jbuf_free(&buf);
                     jp->err = "invalid escape character in JSON string";
                     return false;
             }
@@ -369,7 +432,7 @@ static bool nami_jp_parse_str_raw(nami_jparser_t* jp, nami_str_t* out) {
             nami_jbuf_push(&buf, (char)ch);
         }
     }
-    free(buf.data);
+    nami_jbuf_free(&buf);
     jp->err = "unterminated JSON string";
     return false;
 }
@@ -589,49 +652,75 @@ static inline nami_tuple_JsonValue_opt_error_t parseJSON(nami_str_t src) {
 
 static void nami_jbuf_write_escaped_str(nami_jbuf_t* b, const char* s) {
     nami_jbuf_push(b, '"');
-    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+    const unsigned char* run_start = (const unsigned char*)s;
+    const unsigned char* p = run_start;
+    while (*p) {
         unsigned char c = *p;
-        switch (c) {
-            case '"': nami_jbuf_append_cstr(b, "\\\""); break;
-            case '\\': nami_jbuf_append_cstr(b, "\\\\"); break;
-            case '\b': nami_jbuf_append_cstr(b, "\\b"); break;
-            case '\f': nami_jbuf_append_cstr(b, "\\f"); break;
-            case '\n': nami_jbuf_append_cstr(b, "\\n"); break;
-            case '\r': nami_jbuf_append_cstr(b, "\\r"); break;
-            case '\t': nami_jbuf_append_cstr(b, "\\t"); break;
-            default:
-                if (c < 0x20) {
+        if (c == '"' || c == '\\' || c < 0x20) {
+            if (p > run_start) {
+                nami_jbuf_append_mem(b, (const char*)run_start, (size_t)(p - run_start));
+            }
+            switch (c) {
+                case '"': nami_jbuf_append_mem(b, "\\\"", 2); break;
+                case '\\': nami_jbuf_append_mem(b, "\\\\", 2); break;
+                case '\b': nami_jbuf_append_mem(b, "\\b", 2); break;
+                case '\f': nami_jbuf_append_mem(b, "\\f", 2); break;
+                case '\n': nami_jbuf_append_mem(b, "\\n", 2); break;
+                case '\r': nami_jbuf_append_mem(b, "\\r", 2); break;
+                case '\t': nami_jbuf_append_mem(b, "\\t", 2); break;
+                default: {
                     char esc[8];
-                    snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
-                    nami_jbuf_append_cstr(b, esc);
-                } else {
-                    nami_jbuf_push(b, (char)c);
+                    int n = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
+                    if (n > 0) nami_jbuf_append_mem(b, esc, (size_t)n);
+                    break;
                 }
-                break;
+            }
+            run_start = p + 1;
         }
+        p++;
+    }
+    if (p > run_start) {
+        nami_jbuf_append_mem(b, (const char*)run_start, (size_t)(p - run_start));
     }
     nami_jbuf_push(b, '"');
 }
 
+static inline void nami_jbuf_append_int(nami_jbuf_t* b, int64_t val) {
+    char tmp[32];
+    char* end = tmp + sizeof(tmp);
+    char* p = end;
+    uint64_t u;
+    bool neg = val < 0;
+    if (neg) {
+        u = (uint64_t)(-(val + 1)) + 1;
+    } else {
+        u = (uint64_t)val;
+    }
+    do {
+        *--p = (char)('0' + (u % 10));
+        u /= 10;
+    } while (u != 0);
+    if (neg) *--p = '-';
+    nami_jbuf_append_mem(b, p, (size_t)(end - p));
+}
+
 static void nami_json_write_value(nami_jbuf_t* b, JsonValue v) {
     if (!v || v->tag == NAMI_JSON_NULL) {
-        nami_jbuf_append_cstr(b, "null");
+        nami_jbuf_append_mem(b, "null", 4);
         return;
     }
     switch (v->tag) {
         case NAMI_JSON_BOOL:
-            nami_jbuf_append_cstr(b, v->data.b ? "true" : "false");
+            if (v->data.b) nami_jbuf_append_mem(b, "true", 4);
+            else nami_jbuf_append_mem(b, "false", 5);
             break;
-        case NAMI_JSON_INT: {
-            char tmp[32];
-            snprintf(tmp, sizeof(tmp), "%" PRId64, v->data.i);
-            nami_jbuf_append_cstr(b, tmp);
+        case NAMI_JSON_INT:
+            nami_jbuf_append_int(b, v->data.i);
             break;
-        }
         case NAMI_JSON_FLOAT: {
             char tmp[64];
-            snprintf(tmp, sizeof(tmp), "%.17g", v->data.f);
-            nami_jbuf_append_cstr(b, tmp);
+            int n = snprintf(tmp, sizeof(tmp), "%.17g", v->data.f);
+            if (n > 0) nami_jbuf_append_mem(b, tmp, (size_t)n);
             break;
         }
         case NAMI_JSON_STRING:
@@ -656,13 +745,14 @@ static void nami_json_write_value(nami_jbuf_t* b, JsonValue v) {
             nami_jbuf_push(b, '}');
             break;
         default:
-            nami_jbuf_append_cstr(b, "null");
+            nami_jbuf_append_mem(b, "null", 4);
             break;
     }
 }
 
 static inline nami_str_t toJSON(JsonValue v) {
-    nami_jbuf_t buf = { NULL, 0, 0 };
+    nami_jbuf_t buf;
+    nami_jbuf_init(&buf);
     nami_json_write_value(&buf, v);
     char* out_buf = NULL;
     nami_str_t res = nami_str_alloc(buf.len + 1, &out_buf);
@@ -670,7 +760,7 @@ static inline nami_str_t toJSON(JsonValue v) {
         if (buf.len > 0) memcpy(out_buf, buf.data, buf.len);
         out_buf[buf.len] = '\0';
     }
-    free(buf.data);
+    nami_jbuf_free(&buf);
     return res;
 }
 "#;

@@ -63,17 +63,18 @@ impl CGenerator {
                     self.write_indent();
                     writeln!(self.out, "const nami_str_t {tmp} = {body_c};").unwrap();
                     self.write_indent();
-                    writeln!(self.out, "{arr_c}_push(&{name}, {tmp});").unwrap();
-                    self.write_indent();
-                    writeln!(self.out, "nami_str_release({tmp});").unwrap();
+                    writeln!(self.out, "{name}.data[{idx_tmp}] = {tmp};").unwrap();
                 } else {
+                    let stored = self.retain_expr_for_type(&out_elem_ty, &body_c)?;
                     self.write_indent();
-                    writeln!(self.out, "{arr_c}_push(&{name}, {body_c});").unwrap();
+                    writeln!(self.out, "{name}.data[{idx_tmp}] = {stored};").unwrap();
                 }
                 self.pop_scope();
                 self.indent -= 1;
                 self.write_indent();
                 writeln!(self.out, "}}").unwrap();
+                self.write_indent();
+                writeln!(self.out, "{name}.length = {obj_c}.length;").unwrap();
                 self.track_owned_var(name.to_string(), out_arr_ty.clone());
                 self.define(name.to_string(), out_arr_ty.clone());
                 Ok(Some(out_arr_ty))
@@ -104,10 +105,11 @@ impl CGenerator {
                 writeln!(self.out, "{decl} = {obj_c}.data[{idx_tmp}];").unwrap();
                 self.define(param.clone(), (*elem_ty).clone());
                 let cond_c = self.emit_expr(body)?;
+                let stored_param = self.retain_expr_for_type(&elem_ty, param)?;
                 self.write_indent();
                 writeln!(
                     self.out,
-                    "if ({cond_c}) {{ {arr_c}_push(&{name}, {param}); }}"
+                    "if ({cond_c}) {{ {name}.data[{name}.length++] = {stored_param}; }}"
                 )
                 .unwrap();
                 self.pop_scope();

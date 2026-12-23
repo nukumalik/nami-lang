@@ -41,7 +41,7 @@ impl CGenerator {
         }
         writeln!(
             self.out,
-            "typedef struct {{ uint8_t state; {key_c} key; {val_c} value; }} {map_name}_entry_t;"
+            "typedef struct {{ uint8_t state; uint32_t hash; {key_c} key; {val_c} value; }} {map_name}_entry_t;"
         )
         .unwrap();
         writeln!(
@@ -216,27 +216,27 @@ impl CGenerator {
 
         writeln!(
             self.out,
-            "static inline void {map_name}_grow({map_name}* m, int64_t new_cap) {{ {map_name}_entry_t* ne = ({map_name}_entry_t*)calloc((size_t)new_cap, sizeof({map_name}_entry_t)); if (!ne) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} for (int64_t i = 0; i < m->cap; i++) {{ if (m->entries[i].state == 1) {{ {key_c} key = m->entries[i].key; size_t idx = (size_t)({hash_expr} & (uint64_t)(new_cap - 1)); while (ne[idx].state == 1) {{ idx = (idx + 1) & (size_t)(new_cap - 1); }} ne[idx] = m->entries[i]; }} }} if (!m->entries) {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} free(m->entries); m->entries = ne; m->cap = new_cap; }}"
+            "static inline void {map_name}_grow({map_name}* m, int64_t new_cap) {{ {map_name}_entry_t* ne = ({map_name}_entry_t*)calloc((size_t)new_cap, sizeof({map_name}_entry_t)); if (!ne) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} size_t nmask = (size_t)(new_cap - 1); for (int64_t i = 0; i < m->cap; i++) {{ if (m->entries[i].state == 1) {{ size_t idx = (size_t)m->entries[i].hash & nmask; while (ne[idx].state == 1) {{ idx = (idx + 1) & nmask; }} ne[idx] = m->entries[i]; }} }} if (!m->entries) {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} free(m->entries); m->entries = ne; m->cap = new_cap; }}"
         )
         .unwrap();
         writeln!(
             self.out,
-            "static inline void {map_name}_set({map_name}* m, {key_c} key, {val_c} val) {{ if (m->cap == 0 || (m->length + 1) * 10 >= m->cap * 7) {{ int64_t ncap = m->cap == 0 ? 8 : m->cap * 2; {map_name}_grow(m, ncap); }} size_t mask = (size_t)(m->cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); size_t first_tomb = (size_t)-1; while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) {{ size_t dst = (first_tomb != (size_t)-1) ? first_tomb : idx; m->entries[dst].state = 1; m->entries[dst].key = {retain_k}; m->entries[dst].value = {retain_val}; m->length++; return; }} if (e->state == 1 && ({key_eq})) {{ {release_v}e->value = {retain_val}; return; }} if (e->state == 2 && first_tomb == (size_t)-1) {{ first_tomb = idx; }} idx = (idx + 1) & mask; }} }}"
+            "static inline void {map_name}_set({map_name}* m, {key_c} key, {val_c} val) {{ if (m->cap == 0 || (m->length + 1) * 10 >= m->cap * 7) {{ int64_t ncap = m->cap == 0 ? 8 : m->cap * 2; {map_name}_grow(m, ncap); }} size_t mask = (size_t)(m->cap - 1); uint32_t h = (uint32_t)({hash_expr}); size_t idx = (size_t)h & mask; size_t first_tomb = (size_t)-1; while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) {{ size_t dst = (first_tomb != (size_t)-1) ? first_tomb : idx; m->entries[dst].state = 1; m->entries[dst].hash = h; m->entries[dst].key = {retain_k}; m->entries[dst].value = {retain_val}; m->length++; return; }} if (e->state == 1 && e->hash == h && ({key_eq})) {{ {release_v}e->value = {retain_val}; return; }} if (e->state == 2 && first_tomb == (size_t)-1) {{ first_tomb = idx; }} idx = (idx + 1) & mask; }} }}"
         )
         .unwrap();
         writeln!(
             self.out,
-            "static inline {opt_v} {map_name}_get({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return ({opt_v}){{ .has_value = false }}; size_t mask = (size_t)(m.cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return ({opt_v}){{ .has_value = false }}; if (e->state == 1 && ({key_eq})) {{ {opt_return_hit} }} idx = (idx + 1) & mask; }} }}"
+            "static inline {opt_v} {map_name}_get({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return ({opt_v}){{ .has_value = false }}; size_t mask = (size_t)(m.cap - 1); uint32_t h = (uint32_t)({hash_expr}); size_t idx = (size_t)h & mask; while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return ({opt_v}){{ .has_value = false }}; if (e->state == 1 && e->hash == h && ({key_eq})) {{ {opt_return_hit} }} idx = (idx + 1) & mask; }} }}"
         )
         .unwrap();
         writeln!(
             self.out,
-            "static inline bool {map_name}_has({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return false; size_t mask = (size_t)(m.cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return false; if (e->state == 1 && ({key_eq})) return true; idx = (idx + 1) & mask; }} }}"
+            "static inline bool {map_name}_has({map_name} m, {key_c} key) {{ if (m.cap == 0 || m.length == 0) return false; size_t mask = (size_t)(m.cap - 1); uint32_t h = (uint32_t)({hash_expr}); size_t idx = (size_t)h & mask; while (true) {{ {map_name}_entry_t* e = &m.entries[idx]; if (e->state == 0) return false; if (e->state == 1 && e->hash == h && ({key_eq})) return true; idx = (idx + 1) & mask; }} }}"
         )
         .unwrap();
         writeln!(
             self.out,
-            "static inline bool {map_name}_delete({map_name}* m, {key_c} key) {{ if (m->cap == 0 || m->length == 0) return false; size_t mask = (size_t)(m->cap - 1); size_t idx = (size_t)({hash_expr} & (uint64_t)mask); while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) return false; if (e->state == 1 && ({key_eq})) {{ {release_k}{release_v}e->state = 2; m->length--; return true; }} idx = (idx + 1) & mask; }} }}"
+            "static inline bool {map_name}_delete({map_name}* m, {key_c} key) {{ if (m->cap == 0 || m->length == 0) return false; size_t mask = (size_t)(m->cap - 1); uint32_t h = (uint32_t)({hash_expr}); size_t idx = (size_t)h & mask; while (true) {{ {map_name}_entry_t* e = &m->entries[idx]; if (e->state == 0) return false; if (e->state == 1 && e->hash == h && ({key_eq})) {{ {release_k}{release_v}e->state = 2; m->length--; return true; }} idx = (idx + 1) & mask; }} }}"
         )
         .unwrap();
         writeln!(
