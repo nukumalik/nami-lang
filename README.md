@@ -4,7 +4,7 @@
 
 Nami (`.nm`) is a statically typed, natively compiled programming language designed to feel immediately familiar to TypeScript, JavaScript, Java, C#, Kotlin, and C++ developers while enforcing strict safety guarantees without explicit lifetimes (`'a`) or a heavy garbage collector.
 
-## Highlights (`v0.3`)
+## Highlights (`v1.0.0`)
 
 - **Familiar syntax:** `const`, `let`, `function`, `async`/`await` (`Promise<T>`), `{ }`, optional semicolons (Go-style deterministic ASI), and zero-`vsnprintf` single-allocation template string interpolation with compile-time format specifiers (`` `Hello, ${name}! id=${n:04d} pi=${pi:.2f}` ``).
 - **Strict, explicit types:** 64-bit `int` (`int64_t`) and `float` (`double`), fixed-width `i32`, `u8`, `f32`, `bool`, `string`, `void`, `ptr`, `Error`, nullable `T?`, `T[]`, `Map<K, V>`, first-class closures, and generics `<T>` with interface bounds & monomorphization.
@@ -14,7 +14,7 @@ Nami (`.nm`) is a statically typed, natively compiled programming language desig
 - **C interop & hybrid concurrency:** `extern "C"` single/block declarations (`header`, `link`, `ptr`/`ptr?`, automatic `string` ↔ `const char*` ARC bridge, CLI `-I`/`-L`), plus hybrid `async`/`await` with a lazy 4-thread POSIX worker pool (`sleepAsync`, `readFileAsync`).
 - **Virtual `std/*` standard library (pure ISO C11):** Explicit imports across `std/io`, `std/fs`, `std/path`, `std/os`, `std/strings` (UTF-8 methods + `fromCodePoint`), `std/math` (`absInt`, trig, `pi`/`e`), `std/time` (`nowMs`, `sleepMs`, `formatISO`, `formatTime`), **`std/json`** (`parseJSON`/`toJSON` with `O(1)` hash index), and **`std/http`** (client + hardened synchronous POSIX HTTP server).
 - **Integrated CLI & Editor DX:** `nami run`, `nami build`, `nami check`, `nami test` (`assert`/`assertEq`), `nami fmt [--check]`, `nami init`, `nami lsp` (live diagnostics, hover, formatting, completion, go-to-definition), `rustc`-style `help:` hints, and a zero-dependency [VS Code extension](editors/vscode/README.md).
-- **Native speed:** Beats **Node.js v24 & Python 3.14 on all 7/7 benchmarks** (up to **32.9× faster** than Node on `ref_weak`, **12.8×** on `array_hof`, **1.62× faster than Rust** on template strings) in **15.6–28.9 KB** binaries. See [Benchmarks](docs/09-benchmarks.md).
+- **Native speed:** 22-suite benchmark suite beats **Node.js v24 & Python 3.14 across the board** — **#1 on `array_hof` (2.56 ms, 1.18× > Rust)**, **tied with C on `matmul` (3.02 ms)**, **#1 on HTTP plaintext (34.2K req/s) & JSON echo (29.1K req/s, 1.30 ms p99)**, and **21.66 ms on typed JSON (1.09× vs Rust `serde`)** in **14.1–42.1 KB** binaries. See [Benchmarks](docs/09-benchmarks.md).
 
 ## Quick Start
 
@@ -57,6 +57,6 @@ Full documentation lives in [`docs/`](docs/README.md):
 6. [Arrays & Loops](docs/06-arrays-and-loops.md)
 7. [Type Conversions](docs/07-type-conversions.md)
 8. [Compiler Architecture & Roadmap](docs/08-architecture-and-roadmap.md)
-9. [Benchmarks (`v0.2`)](docs/09-benchmarks.md)
+9. [Benchmarks (`v1.0`)](docs/09-benchmarks.md)
 10. [Modules (`import` / `export`)](docs/10-modules.md)
 11. [Standard Library (`std/*`)](docs/11-stdlib.md)

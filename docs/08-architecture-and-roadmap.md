@@ -32,7 +32,7 @@ nami_codegen_c  → ISO C11 source
 cc -O2 -std=c11 → native binary
 ```
 
-## Current Memory Model (`v0.2` / `v0.3`)
+## Current Memory Model (`v1.0`)
 
 - Primitives, value structs, discriminated unions, nullable `T?`, tuples, and array headers live as **value types on the stack**.
 - Strings use **`nami_str_t` (`{ const char* ptr; int64_t* rc; }`)** with **compile-time scope-based ARC**:
@@ -45,7 +45,7 @@ cc -O2 -std=c11 → native binary
   - Upgrading `weak T?` → `T?` calls `*_weak_load`, retaining `strong_rc` safely; assigning `T`/`T?` → `weak T?` calls `*_weak_from_strong`.
 - Compile with `-DNAMI_ARC_DEBUG` to report `ARC_LIVE=<n>` on `stderr` at program exit across **all** heap types: `String`, `Array`, `Map`, and `ref type` control blocks (verified `ARC_LIVE=0` in tests).
 
-## Current Limitations (`v0.3` in progress)
+## Current Limitations (`v1.0`)
 
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
 - `nami build` defaults to debug (`-O0 -g`); pass `--release` (`-O2 -DNDEBUG`) and optionally `--strip` for production binaries.
@@ -58,14 +58,7 @@ cc -O2 -std=c11 → native binary
   - Built-in JSON (`parseJSON`/`toJSON` with `O(1)` hash index) and OS helpers (`env`, `cwd`, `fileExists`, `removeFile`)
   - Built-in `nami test`, `nami fmt [--check]`, `nami init`, `nami lsp`, `rustc`-style `help:` hints, and VS Code extension
   - Zero-`vsnprintf` template string interpolation & 7-suite benchmark harness
-- **`v0.3` (in progress):**
-  - [x] Fixed-width numeric types (`i32`, `u8`, `f32`) with explicit conversions (`toInt`, `toI32`, `toU8`, `toF32`)
-  - [x] HTTP client builtins (`httpGet`, `httpPost`, `httpRequest`)
-  - [x] First-class closures (`(int) => int`, capturing outer values)
-  - [x] Direct JSON struct serde (`decodeJSON<T>`, `encodeJSON`)
-  - [x] `std/crypto` (pure ISO C11: SHA-256, HMAC-SHA256, Base64, Hex), `std/regex` (POSIX ERE), and `std/cli` flag helpers
-  - [x] Sync documentation (`docs/11-stdlib.md`, `docs/08-architecture-and-roadmap.md`) with `v0.3` features
-- **`v1.0`:** See the full checklist below.
+- **`v1.0.0` (ready for release):** All core language, ARC memory safety, concurrency, C interop, stdlib, toolchain, LSP, package manager, and stability policy items below are complete. See [Stability Policy](12-stability-policy.md).
 - **`v1.1+` / `v2.0`:** See *Out of Scope for v1.0* below.
 
 ## v1.0 Release Checklist
