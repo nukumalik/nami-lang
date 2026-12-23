@@ -1017,3 +1017,58 @@ async function main(): Promise<void> {
     let bad_ret = "async function f(): int { return 1 }";
     assert!(check(&parse(bad_ret).unwrap()).is_err());
 }
+
+#[test]
+fn rejects_unimported_println_with_std_io_hint() {
+    let errs = check_src(r#"function main(): void { println("hi") }"#).unwrap_err();
+    let msg = &errs[0].message;
+    assert!(msg.contains("println"), "got: {msg}");
+    assert!(msg.contains("std/io"), "expected std/io hint, got: {msg}");
+}
+
+#[test]
+fn allows_duplicate_identical_std_imports_across_merged_items() {
+    let src = r#"
+import { println } from "std/io"
+import { println } from "std/io"
+function main(): void { println("ok") }
+"#;
+    assert!(check_src(src).is_ok(), "{:?}", check_src(src));
+}
+
+#[test]
+fn allows_user_functions_named_join_clamp_abs_without_std_import() {
+    let src = r#"
+function join(a: string, b: string): string { return a + ":" + b }
+function clamp(x: int): int { return x }
+function abs(x: int): int { return x }
+function main(): void {
+  const s = join("a", "b")
+  const n = clamp(abs(5))
+}
+"#;
+    assert!(check_src(src).is_ok(), "{:?}", check_src(src));
+}
+
+#[test]
+fn allows_imported_std_os_and_std_json_symbols() {
+    let src = r#"
+import { args, exit } from "std/os"
+import { parseJSON, toJSON, JsonValue } from "std/json"
+import { println } from "std/io"
+function main(): void {
+  const argv = args()
+  const [doc, err] = parseJSON("{}")
+  if (err != null) { exit(1) }
+  println(toJSON(doc))
+}
+"#;
+    assert!(check_src(src).is_ok(), "{:?}", check_src(src));
+}
+
+#[test]
+fn rejects_unknown_symbol_from_std_module() {
+    let errs = check_src("import { nonexistent } from \"std/os\"\nfunction main(): void {}").unwrap_err();
+    let msg = &errs[0].message;
+    assert!(msg.contains("std/os") && msg.contains("nonexistent"), "got: {msg}");
+}

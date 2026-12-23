@@ -435,16 +435,9 @@ impl CGenerator {
         }
 
         let used = collect_used_builtins(program);
-        if used.http {
+        if used.needs_posix() {
             writeln!(self.out, "#ifndef _POSIX_C_SOURCE").unwrap();
             writeln!(self.out, "#define _POSIX_C_SOURCE 200809L").unwrap();
-            writeln!(self.out, "#endif").unwrap();
-        }
-        if used.uses_async {
-            writeln!(self.out, "#ifndef _WIN32").unwrap();
-            writeln!(self.out, "#ifndef _POSIX_C_SOURCE").unwrap();
-            writeln!(self.out, "#define _POSIX_C_SOURCE 200809L").unwrap();
-            writeln!(self.out, "#endif").unwrap();
             writeln!(self.out, "#endif").unwrap();
         }
         writeln!(self.out, "#include <ctype.h>").unwrap();

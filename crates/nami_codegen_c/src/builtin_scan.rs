@@ -1,9 +1,18 @@
+use std::collections::{HashMap, HashSet};
+
 use nami_parser::ast::{Block, ElseBranch, Expr, ExprKind, Item, Program, Stmt};
+use nami_types::stdlib::is_std_module;
 
 #[derive(Default)]
 pub struct UsedBuiltins {
     pub read_file: bool,
     pub write_file: bool,
+    pub io_extra: bool,
+    pub fs_extra: bool,
+    pub path: bool,
+    pub strings_utf8: bool,
+    pub math: bool,
+    pub time: bool,
     pub args: bool,
     pub split: bool,
     pub json: bool,
@@ -12,12 +21,66 @@ pub struct UsedBuiltins {
     pub remove_file: bool,
     pub cwd: bool,
     pub http: bool,
+    pub http_server: bool,
     pub uses_async: bool,
     pub fmt_spec: bool,
+    /// Maps imported stdlib symbol name -> owning `std/*` module path (excluding locally defined functions).
+    pub imported_std: HashMap<String, String>,
+}
+
+impl UsedBuiltins {
+    pub fn needs_posix(&self) -> bool {
+        self.read_file
+            || self.cwd
+            || self.fs_extra
+            || self.time
+            || self.http
+            || self.http_server
+            || self.uses_async
+    }
+
+    pub fn is_std_fn(&self, name: &str, module: &str) -> bool {
+        self.imported_std.get(name).map(String::as_str) == Some(module)
+    }
+
+    pub fn is_any_std_fn(&self, name: &str) -> bool {
+        self.imported_std.contains_key(name)
+    }
 }
 
 pub fn collect_used_builtins(program: &Program) -> UsedBuiltins {
     let mut used = UsedBuiltins::default();
+
+    // Pass 1: collect locally defined free functions and imported `std/*` symbols (C4).
+    let mut local_functions = HashSet::new();
+    for item in &program.items {
+        if let Item::Function(func) = item
+            && func.receiver.is_none()
+        {
+            local_functions.insert(func.name.clone());
+        }
+    }
+    for item in &program.items {
+        if let Item::Import(imp) = item
+            && is_std_module(&imp.path)
+        {
+            for name in &imp.names {
+                if !local_functions.contains(name) {
+                    used.imported_std.insert(name.clone(), imp.path.clone());
+                }
+            }
+        }
+    }
+
+    // Also activate JSON/HTTP supporting types if their type or functions were imported.
+    if used.is_std_fn("JsonValue", "std/json")
+        || used.is_std_fn("parseJSON", "std/json")
+        || used.is_std_fn("toJSON", "std/json")
+    {
+        used.json = true;
+    }
+
+    // Pass 2: scan bodies for actual calls to verified `std/*` symbols and string methods.
     for item in &program.items {
         match item {
             Item::Function(func) => {
@@ -102,22 +165,48 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
             match &callee.kind {
-                ExprKind::Ident(name) => match name.as_str() {
-                    "readFile" => used.read_file = true,
-                    "writeFile" => used.write_file = true,
-                    "args" => used.args = true,
-                    "parseJSON" | "toJSON" => used.json = true,
-                    "env" => used.env = true,
-                    "fileExists" => used.file_exists = true,
-                    "removeFile" => used.remove_file = true,
-                    "cwd" => used.cwd = true,
-                    "httpGet" | "httpPost" => used.http = true,
-                    "sleepAsync" | "readFileAsync" => used.uses_async = true,
+                ExprKind::Ident(name) => {
+                    if let Some(origin) = used.imported_std.get(name).cloned() {
+                        match (origin.as_str(), name.as_str()) {
+                            ("std/io", "print" | "eprint" | "eprintln" | "readLine" | "readAllStdin") => {
+                                used.io_extra = true;
+                            }
+                            ("std/fs", "readFile") => used.read_file = true,
+                            ("std/fs", "writeFile") => used.write_file = true,
+                            ("std/fs", "fileExists") => used.file_exists = true,
+                            ("std/fs", "removeFile") => used.remove_file = true,
+                            ("std/fs", "appendFile" | "mkdir" | "readDir" | "rename" | "isDir" | "isFile") => {
+                                used.fs_extra = true;
+                            }
+                            ("std/fs", "readFileAsync") => used.uses_async = true,
+                            ("std/path", "join" | "dirname" | "basename" | "extname" | "normalize" | "isAbsolute") => {
+                                used.path = true;
+                            }
+                            ("std/os", "args") => used.args = true,
+                            ("std/os", "env") => used.env = true,
+                            ("std/os", "cwd") => used.cwd = true,
+                            ("std/strings", "fromCodePoint") => used.strings_utf8 = true,
+                            ("std/math", _) => used.math = true,
+                            ("std/time", "sleepAsync") => used.uses_async = true,
+                            ("std/time", "nowMs" | "nowSec" | "monotonicMs" | "sleepMs" | "formatISO" | "formatTime") => {
+                                used.time = true;
+                            }
+                            ("std/json", "parseJSON" | "toJSON") => used.json = true,
+                            ("std/http", "httpGet" | "httpPost") => used.http = true,
+                            ("std/http", "serve" | "serveOn" | "textResponse" | "jsonResponse" | "statusResponse") => {
+                                used.http_server = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ExprKind::Member { property, .. } => match property.as_str() {
+                    "split" => used.split = true,
+                    "charCount" | "chars" | "codePointAt" | "slice" | "indexOf" => {
+                        used.strings_utf8 = true;
+                    }
                     _ => {}
                 },
-                ExprKind::Member { property, .. } if property == "split" => {
-                    used.split = true;
-                }
                 _ => {}
             }
             scan_expr(callee, used);

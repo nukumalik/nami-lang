@@ -410,6 +410,31 @@ impl ModuleLoader {
         // Recursively load imports first and validate strict `export` visibility
         for item in &program.items {
             if let Item::Import(imp) = item {
+                if nami_types::stdlib::is_std_module(&imp.path) {
+                    let Some(std_mod) = nami_types::stdlib::resolve_std_module(&imp.path) else {
+                        return Err(format_diagnostic(
+                            "module",
+                            &canon,
+                            &src,
+                            imp.span,
+                            &format!("unknown standard library module `{}`", imp.path),
+                        ));
+                    };
+                    for name in &imp.names {
+                        let exported = std_mod.functions.iter().any(|(n, _)| *n == name.as_str())
+                            || std_mod.types.iter().any(|t| t.name == name.as_str());
+                        if !exported {
+                            return Err(format_diagnostic(
+                                "module",
+                                &canon,
+                                &src,
+                                imp.span,
+                                &format!("module `{}` does not export `{name}`", imp.path),
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 let target_path = Self::resolve_module_path(&canon, &imp.path)?;
                 self.load(&target_path)?;
                 let target_decls = self
@@ -445,11 +470,18 @@ impl ModuleLoader {
             }
         }
 
-        // Append non-import items in dependency-first order
+        // Append virtual `std/*` imports and non-import items in dependency-first order
         for item in program.items {
-            if !matches!(item, Item::Import(_)) {
-                self.merged_items.push(item);
-                self.item_sources.push(canon.clone());
+            match &item {
+                Item::Import(imp) if nami_types::stdlib::is_std_module(&imp.path) => {
+                    self.merged_items.push(item);
+                    self.item_sources.push(canon.clone());
+                }
+                Item::Import(_) => {}
+                _ => {
+                    self.merged_items.push(item);
+                    self.item_sources.push(canon.clone());
+                }
             }
         }
 

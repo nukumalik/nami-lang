@@ -2,6 +2,7 @@ pub mod check_expr;
 mod check_stmt;
 mod generics;
 mod helpers;
+pub mod stdlib;
 #[cfg(test)]
 mod tests;
 
@@ -307,6 +308,7 @@ pub struct TypeChecker {
     unions: HashMap<String, UnionInfo>,
     interfaces: HashMap<String, InterfaceInfo>,
     functions: HashMap<String, FnSig>,
+    imported_std_origins: HashMap<String, String>,
     methods: HashMap<(String, String), MethodSig>,
     scopes: Vec<Scope>,
     current_return: Type,
@@ -359,14 +361,7 @@ impl Default for TypeChecker {
 impl TypeChecker {
     pub fn new() -> Self {
         let mut functions = HashMap::new();
-        // Minimal v0.1 builtins matching the spec examples
-        functions.insert(
-            "println".to_string(),
-            FnSig {
-                params: vec![Type::AnyBuiltin],
-                return_type: Type::Void,
-            },
-        );
+        // Only built-in Error constructor stays global; stdlib symbols come from `std/*`.
         functions.insert(
             "Error".to_string(),
             FnSig {
@@ -374,155 +369,15 @@ impl TypeChecker {
                 return_type: Type::Error,
             },
         );
-        functions.insert(
-            "readFile".to_string(),
-            FnSig {
-                params: vec![Type::String],
-                return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
-            },
-        );
-        functions.insert(
-            "writeFile".to_string(),
-            FnSig {
-                params: vec![Type::String, Type::String],
-                return_type: Type::Tuple(vec![Type::Bool, Type::Nullable(Box::new(Type::Error))]),
-            },
-        );
-        functions.insert(
-            "args".to_string(),
-            FnSig {
-                params: vec![],
-                return_type: Type::Array(Box::new(Type::String)),
-            },
-        );
-        functions.insert(
-            "exit".to_string(),
-            FnSig {
-                params: vec![Type::Int],
-                return_type: Type::Void,
-            },
-        );
-        functions.insert(
-            "parseJSON".to_string(),
-            FnSig {
-                params: vec![Type::String],
-                return_type: Type::Tuple(vec![
-                    Type::Named("JsonValue".to_string()),
-                    Type::Nullable(Box::new(Type::Error)),
-                ]),
-            },
-        );
-        functions.insert(
-            "toJSON".to_string(),
-            FnSig {
-                params: vec![Type::Named("JsonValue".to_string())],
-                return_type: Type::String,
-            },
-        );
-        functions.insert(
-            "env".to_string(),
-            FnSig {
-                params: vec![Type::String],
-                return_type: Type::Nullable(Box::new(Type::String)),
-            },
-        );
-        functions.insert(
-            "fileExists".to_string(),
-            FnSig {
-                params: vec![Type::String],
-                return_type: Type::Bool,
-            },
-        );
-        functions.insert(
-            "removeFile".to_string(),
-            FnSig {
-                params: vec![Type::String],
-                return_type: Type::Tuple(vec![Type::Bool, Type::Nullable(Box::new(Type::Error))]),
-            },
-        );
-        functions.insert(
-            "cwd".to_string(),
-            FnSig {
-                params: vec![],
-                return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
-            },
-        );
-        functions.insert(
-            "httpGet".to_string(),
-            FnSig {
-                params: vec![Type::String],
-                return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
-            },
-        );
-        functions.insert(
-            "httpPost".to_string(),
-            FnSig {
-                params: vec![Type::String, Type::String, Type::String],
-                return_type: Type::Tuple(vec![Type::String, Type::Nullable(Box::new(Type::Error))]),
-            },
-        );
-        functions.insert(
-            "sleepAsync".to_string(),
-            FnSig {
-                params: vec![Type::Int],
-                return_type: Type::Promise(Box::new(Type::Void)),
-            },
-        );
-        functions.insert(
-            "readFileAsync".to_string(),
-            FnSig {
-                params: vec![Type::String],
-                return_type: Type::Promise(Box::new(Type::Tuple(vec![
-                    Type::String,
-                    Type::Nullable(Box::new(Type::Error)),
-                ]))),
-            },
-        );
-
-        let mut structs = HashMap::new();
-        structs.insert(
-            "JsonValue".to_string(),
-            vec![StructFieldInfo {
-                name: "length".to_string(),
-                ty: Type::Int,
-                immutable: true,
-            }],
-        );
-        let mut ref_types = HashSet::new();
-        ref_types.insert("JsonValue".to_string());
-
-        let mut methods = HashMap::new();
-        let jv = Type::Named("JsonValue".to_string());
-        for (name, params, return_type) in [
-            ("isNull", vec![], Type::Bool),
-            ("asBool", vec![], Type::Nullable(Box::new(Type::Bool))),
-            ("asInt", vec![], Type::Nullable(Box::new(Type::Int))),
-            ("asFloat", vec![], Type::Nullable(Box::new(Type::Float))),
-            ("asString", vec![], Type::Nullable(Box::new(Type::String))),
-            (
-                "get",
-                vec![Type::String],
-                Type::Nullable(Box::new(jv.clone())),
-            ),
-            ("at", vec![Type::Int], Type::Nullable(Box::new(jv.clone()))),
-        ] {
-            methods.insert(
-                ("JsonValue".to_string(), name.to_string()),
-                MethodSig {
-                    params,
-                    return_type,
-                    is_mutating: false,
-                },
-            );
-        }
 
         Self {
-            structs,
-            ref_types,
+            structs: HashMap::new(),
+            ref_types: HashSet::new(),
             unions: HashMap::new(),
             interfaces: HashMap::new(),
             functions,
-            methods,
+            imported_std_origins: HashMap::new(),
+            methods: HashMap::new(),
             scopes: Vec::new(),
             current_return: Type::Void,
             in_async: false,
@@ -532,13 +387,95 @@ impl TypeChecker {
         }
     }
 
+    fn register_std_type(&mut self, td: &stdlib::StdTypeDef) {
+        if !self.structs.contains_key(td.name) {
+            self.structs.insert(td.name.to_string(), td.fields.clone());
+            if td.is_ref {
+                self.ref_types.insert(td.name.to_string());
+            }
+            for (mname, msig) in &td.methods {
+                self.methods
+                    .insert((td.name.to_string(), (*mname).to_string()), msig.clone());
+            }
+        }
+    }
+
+    fn register_std_import(&mut self, imp: &nami_parser::ast::ImportDecl) {
+        let Some(module) = stdlib::resolve_std_module(&imp.path) else {
+            self.error(format!("unknown standard library module `{}`", imp.path), imp.span);
+            return;
+        };
+        for name in &imp.names {
+            if let Some((_, sig)) = module.functions.iter().find(|(n, _)| *n == name.as_str()) {
+                if let Some(prev_mod) = self.imported_std_origins.get(name) {
+                    if prev_mod == module.path {
+                        continue;
+                    }
+                    self.error(
+                        format!(
+                            "symbol `{name}` imported from both `{prev_mod}` and `{}`",
+                            module.path
+                        ),
+                        imp.span,
+                    );
+                    continue;
+                }
+                if self.functions.contains_key(name) {
+                    self.error(
+                        format!("duplicate function declaration `{name}`"),
+                        imp.span,
+                    );
+                    continue;
+                }
+                self.functions.insert(name.clone(), sig.clone());
+                self.imported_std_origins
+                    .insert(name.clone(), module.path.to_string());
+                // Ensure supporting std types are available when functions referencing them are imported
+                if matches!(name.as_str(), "parseJSON" | "toJSON") {
+                    self.register_std_type(&stdlib::json_value_type_def());
+                } else if matches!(
+                    name.as_str(),
+                    "serve" | "serveOn" | "textResponse" | "jsonResponse" | "statusResponse"
+                ) {
+                    self.register_std_type(&stdlib::http_request_type_def());
+                    self.register_std_type(&stdlib::http_response_type_def());
+                }
+            } else if let Some(td) = module.types.iter().find(|t| t.name == name.as_str()) {
+                if let Some(prev_mod) = self.imported_std_origins.get(name) {
+                    if prev_mod == module.path {
+                        continue;
+                    }
+                    self.error(
+                        format!(
+                            "type `{name}` imported from both `{prev_mod}` and `{}`",
+                            module.path
+                        ),
+                        imp.span,
+                    );
+                    continue;
+                }
+                self.register_std_type(td);
+                self.imported_std_origins
+                    .insert(name.clone(), module.path.to_string());
+            } else {
+                self.error(
+                    format!("module `{}` does not export `{name}`", imp.path),
+                    imp.span,
+                );
+            }
+        }
+    }
+
     pub fn check_program(&mut self, program: &Program) {
         let mutating_methods = infer_mutating_methods(program);
 
-        // Pass 1a: register all struct and discriminated union type declarations
+        // Pass 1a: register virtual `std/*` imports, struct, interface, and union declarations
         for (idx, item) in program.items.iter().enumerate() {
             self.current_item = Some(idx);
             match item {
+                Item::Import(imp) if stdlib::is_std_module(&imp.path) => {
+                    self.register_std_import(imp);
+                }
                 Item::InterfaceDecl(id) => {
                     if self.structs.contains_key(&id.name)
                         || self.unions.contains_key(&id.name)

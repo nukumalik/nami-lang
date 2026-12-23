@@ -1484,6 +1484,15 @@ impl TypeChecker {
                     return Type::Void;
                 }
                 let Some(sig) = self.functions.get(fn_name).cloned() else {
+                    if let Some(std_mod) = crate::stdlib::find_std_module_for_symbol(fn_name) {
+                        self.error(
+                            format!(
+                                "undefined function `{fn_name}`\nhelp: import it with `import {{ {fn_name} }} from \"{std_mod}\"`"
+                            ),
+                            callee.span,
+                        );
+                        return Type::Unknown;
+                    }
                     let builtins = [
                         "toInt", "toI32", "toU8", "toFloat", "toF32", "toString", "toBool",
                         "assert", "assertEq",
