@@ -286,20 +286,20 @@ Expected output: `8388444 95999621`
 
 | Language | Req/s | p99 Latency | Peak RSS | Binary (stripped) | Notes |
 |---|---:|---:|---:|---:|---|
-| Go | 28,432.3 | 2.12ms | 14,672 KB | 5,694.2 KB | sock_err=15 |
-| Node.js | 22,200.6 | 4.84ms | 78,620 KB | — | ok |
-| **Nami (`--release -O2`)** | **8,003.8** | 2.81ms | 2,028 KB | 22.1 KB | ok |
-| C (POSIX) | 7,888.4 | 5.39ms | 1,748 KB | 14.1 KB | ok |
-| Python 3 | 1,777.4 | 218.41ms | 22,836 KB | — | ok |
+| **Nami (`--release -O2`)** | **38,618.6** | 4.36ms | 2,244 KB | 22.1 KB | ok |
+| Go | 28,845.5 | 5.88ms | 14,708 KB | 5,694.2 KB | ok |
+| Node.js | 19,381.4 | 12.94ms | 77,640 KB | — | ok |
+| C (POSIX) | 8,609.7 | 3.16ms | 1,752 KB | 14.1 KB | sock_err=3 |
+| Python 3 | 1,641.5 | 642.69ms | 22,744 KB | — | ok |
 
 ### 21. HTTP JSON Echo Server (`wrk -t2 -c16 -d3s`, POST `/echo`)
 
 | Language | Req/s | p99 Latency | Peak RSS | Binary (stripped) | Notes |
 |---|---:|---:|---:|---:|---|
-| Go | 25,866.8 | 3.44ms | 16,028 KB | 5,971.8 KB | ok |
-| Node.js | 16,169.1 | 4.41ms | 78,196 KB | — | ok |
-| **Nami (`--release -O2`)** | **7,713.2** | 3.04ms | 5,728 KB | 38.1 KB | ok |
-| Python 3 | 1,620.9 | 409.58ms | 20,388 KB | — | ok |
+| **Nami (`--release -O2`)** | **33,095.7** | 2.01ms | 16,900 KB | 38.1 KB | ok |
+| Go | 25,987.3 | 2.64ms | 15,536 KB | 5,971.8 KB | ok |
+| Node.js | 16,602.9 | 3.00ms | 77,424 KB | — | ok |
+| Python 3 | 1,502.1 | 371.73ms | 23,032 KB | — | sock_err=1 |
 
 ## Reproducing
 

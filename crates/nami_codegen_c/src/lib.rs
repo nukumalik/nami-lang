@@ -146,6 +146,8 @@ struct CGenerator {
     emitted_external_json: bool,
     current_return_ty: Type,
     tmp_counter: usize,
+    allow_temp_hoist: bool,
+    pending_temp_releases: Vec<(String, Type)>,
 }
 
 impl CGenerator {
@@ -188,6 +190,31 @@ impl CGenerator {
             emitted_external_json: false,
             current_return_ty: Type::Void,
             tmp_counter: 0,
+            allow_temp_hoist: false,
+            pending_temp_releases: Vec::new(),
+        }
+    }
+
+    fn hoist_owned_temp(
+        &mut self,
+        ty: &Type,
+        expr_c: String,
+    ) -> Result<String, CodegenError> {
+        let tmp = self.next_tmp("ctmp");
+        let c_ty = c_type_name(ty)?;
+        self.write_indent();
+        writeln!(self.out, "{c_ty} {tmp} = {expr_c};").unwrap();
+        self.pending_temp_releases.push((tmp.clone(), ty.clone()));
+        Ok(tmp)
+    }
+
+    fn flush_temp_releases(&mut self) {
+        let pending = std::mem::take(&mut self.pending_temp_releases);
+        for (name, ty) in pending.into_iter().rev() {
+            if let Ok(Some(stmt)) = self.release_stmt_for_type(&ty, &name) {
+                self.write_indent();
+                writeln!(self.out, "{stmt}").unwrap();
+            }
         }
     }
 

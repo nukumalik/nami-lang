@@ -686,7 +686,11 @@ impl CGenerator {
                             if let ExprKind::Template(parts) = &value.kind {
                                 self.emit_template_with_temps(parts)?
                             } else {
-                                (self.emit_expr_as(value, Some(&final_ty))?, Vec::new())
+                                let prev = self.allow_temp_hoist;
+                                self.allow_temp_hoist = true;
+                                let r = self.emit_expr_as(value, Some(&final_ty))?;
+                                self.allow_temp_hoist = prev;
+                                (r, Vec::new())
                             };
                         let val_c = if self.needs_retain_after_emit_as(value, &inferred, &final_ty)
                         {
@@ -696,6 +700,7 @@ impl CGenerator {
                         };
                         self.write_indent();
                         writeln!(self.out, "{decl} = {val_c};").unwrap();
+                        self.flush_temp_releases();
                         for t in hoisted_temps.into_iter().rev() {
                             self.write_indent();
                             writeln!(self.out, "nami_str_release({t});").unwrap();
@@ -755,7 +760,10 @@ impl CGenerator {
                 let target_ty = self.infer_expr(target);
                 let value_ty = self.infer_expr(value);
                 let lhs = self.emit_expr(target)?;
+                let prev_hoist = self.allow_temp_hoist;
+                self.allow_temp_hoist = true;
                 let raw_rhs = self.emit_expr_as(value, Some(&target_ty))?;
+                self.allow_temp_hoist = prev_hoist;
                 let needs_release = self.type_has_heap(&target_ty)
                     && (matches!(&target.kind, ExprKind::Member { .. })
                         || matches!(&target.kind, ExprKind::Ident(var_name) if self.is_owned_var(var_name)));
@@ -775,10 +783,12 @@ impl CGenerator {
                     }
                     self.write_indent();
                     writeln!(self.out, "{lhs} = {tmp};").unwrap();
+                    self.flush_temp_releases();
                     return Ok(false);
                 }
                 self.write_indent();
                 writeln!(self.out, "{lhs} = {raw_rhs};").unwrap();
+                self.flush_temp_releases();
                 Ok(false)
             }
             Stmt::Return { value, .. } => {
@@ -1262,9 +1272,28 @@ impl CGenerator {
                     self.emit_print_stream(&args[0], stream, nl)?;
                     return Ok(false);
                 }
+                let expr_ty = self.infer_expr(expr);
+                let prev_hoist = self.allow_temp_hoist;
+                self.allow_temp_hoist = true;
                 let expr_c = self.emit_expr(expr)?;
-                self.write_indent();
-                writeln!(self.out, "{expr_c};").unwrap();
+                self.allow_temp_hoist = prev_hoist;
+                if self.type_has_heap(&expr_ty)
+                    && matches!(expr.kind, ExprKind::Call { .. })
+                    && !is_borrowed_expr(expr)
+                {
+                    let tmp = self.next_tmp("disc");
+                    let c_ty = c_type_name(&expr_ty)?;
+                    self.write_indent();
+                    writeln!(self.out, "{c_ty} {tmp} = {expr_c};").unwrap();
+                    if let Some(rel) = self.release_stmt_for_type(&expr_ty, &tmp)? {
+                        self.write_indent();
+                        writeln!(self.out, "{rel}").unwrap();
+                    }
+                } else {
+                    self.write_indent();
+                    writeln!(self.out, "{expr_c};").unwrap();
+                }
+                self.flush_temp_releases();
                 Ok(false)
             }
         }

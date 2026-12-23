@@ -1122,11 +1122,15 @@ impl CGenerator {
                     BinaryOp::Mod => "%",
                     BinaryOp::Coalesce => unreachable!(),
                 };
-                Ok(format!(
-                    "({} {op_str} {})",
-                    self.emit_expr(left)?,
-                    self.emit_expr(right)?
-                ))
+                let is_short_circuit = matches!(op, BinaryOp::And | BinaryOp::Or);
+                let prev_hoist = self.allow_temp_hoist;
+                if is_short_circuit {
+                    self.allow_temp_hoist = false;
+                }
+                let lhs_c = self.emit_expr(left)?;
+                let rhs_c = self.emit_expr(right)?;
+                self.allow_temp_hoist = prev_hoist;
+                Ok(format!("({lhs_c} {op_str} {rhs_c})"))
             }
             ExprKind::JsonDecode { target_type, arg } => {
                 let target_ty = resolve_type(target_type);
@@ -1411,8 +1415,21 @@ impl CGenerator {
                 }
                 let mut rendered = Vec::with_capacity(args.len());
                 let param_tys = self.fn_params.get(name).cloned().unwrap_or_default();
+                let is_extern = self.extern_fns.contains_key(name);
                 for (i, arg) in args.iter().enumerate() {
-                    rendered.push(self.emit_expr_as(arg, param_tys.get(i))?);
+                    let expected = param_tys.get(i);
+                    let arg_ty = expected.cloned().unwrap_or_else(|| self.infer_expr(arg));
+                    let arg_c = self.emit_expr_as(arg, expected)?;
+                    if self.allow_temp_hoist
+                        && !is_extern
+                        && !is_borrowed_expr(arg)
+                        && matches!(arg.kind, ExprKind::Call { .. })
+                        && self.type_has_heap(&arg_ty)
+                    {
+                        rendered.push(self.hoist_owned_temp(&arg_ty, arg_c)?);
+                    } else {
+                        rendered.push(arg_c);
+                    }
                 }
                 let call_name = if self.extern_fns.contains_key(name) {
                     format!("nami_ext_{name}")

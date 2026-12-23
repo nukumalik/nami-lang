@@ -5,9 +5,17 @@ pub const HTTP_RUNTIME_C: &str = r#"
   #ifndef _POSIX_C_SOURCE
     #define _POSIX_C_SOURCE 200809L
   #endif
+  #include <fcntl.h>
   #include <netdb.h>
-  #include <sys/socket.h>
+  #include <netinet/tcp.h>
+  #include <poll.h>
+  #include <fcntl.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <time.h>
   #include <sys/types.h>
+  #include <time.h>
   #include <unistd.h>
 #endif
 
@@ -553,7 +561,11 @@ static inline nami_tuple_HttpClientResponse_opt_error_t httpRequest(HttpClientRe
 #ifndef _WIN32
 #include <netdb.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <sys/time.h>
 #include <unistd.h>
 #endif
@@ -677,68 +689,188 @@ static inline bool nami_http_parse_cl(const char* val, size_t* out_len) {
     return true;
 }
 
-static inline void nami_http_handle_client(int client_fd, nami_fn_HttpRequest_to_HttpResponse_t handler) {
-    struct timeval tv;
-    tv.tv_sec = 5;
-    tv.tv_usec = 0;
-    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#define NAMI_HTTP_MAX_CONNS 1024
+#define NAMI_HTTP_IDLE_MS 5000
+#define NAMI_HTTP_MAX_REQS 1000
 
-    size_t cap = 4096, rlen = 0;
-    char* raw = (char*)malloc(cap);
-    if (!raw) { close(client_fd); return; }
-    char* header_end = NULL;
-    while (!header_end) {
-        if (rlen >= NAMI_HTTP_MAX_HEADER_BYTES) {
-            nami_http_send_simple(client_fd, 431, "Request Header Fields Too Large\n");
-            free(raw);
-            close(client_fd);
-            return;
+static inline int64_t nami_http_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+static inline void nami_http_set_nonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static inline bool nami_http_str_has_ci(const char* hay, const char* needle) {
+    if (!hay || !needle) return false;
+    size_t nlen = strlen(needle);
+    for (const char* p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
         }
-        if (cap - rlen - 1 < 1024) {
-            size_t ncap = cap * 2;
-            if (ncap > NAMI_HTTP_MAX_HEADER_BYTES + 4096) ncap = NAMI_HTTP_MAX_HEADER_BYTES + 4096;
-            char* nraw = (char*)realloc(raw, ncap);
-            if (!nraw) { free(raw); close(client_fd); return; }
-            raw = nraw; cap = ncap;
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+typedef struct nami_http_conn {
+    int fd;
+    char* rbuf;
+    size_t rlen;
+    size_t rcap;
+    char* wbuf;
+    size_t wlen;
+    size_t wsent;
+    size_t wcap;
+    bool keep_alive;
+    bool close_after_write;
+    int req_count;
+    int64_t last_active_ms;
+} nami_http_conn_t;
+
+static inline void nami_http_conn_free(nami_http_conn_t* c) {
+    if (c->fd >= 0) close(c->fd);
+    free(c->rbuf);
+    free(c->wbuf);
+    c->fd = -1;
+    c->rbuf = NULL;
+    c->wbuf = NULL;
+    c->rlen = c->rcap = 0;
+    c->wlen = c->wsent = c->wcap = 0;
+}
+
+static inline bool nami_http_wbuf_append(nami_http_conn_t* c, const char* data, size_t n) {
+    if (n == 0) return true;
+    if (c->wlen + n > c->wcap) {
+        size_t ncap = c->wcap ? c->wcap * 2 : 512;
+        while (ncap < c->wlen + n) ncap *= 2;
+        char* nw = (char*)realloc(c->wbuf, ncap);
+        if (!nw) return false;
+        c->wbuf = nw;
+        c->wcap = ncap;
+    }
+    memcpy(c->wbuf + c->wlen, data, n);
+    c->wlen += n;
+    return true;
+}
+
+static inline void nami_http_queue_simple(nami_http_conn_t* c, int64_t status, const char* body, bool close_conn) {
+    size_t blen = strlen(body);
+    char hdr[256];
+    int hlen = snprintf(
+        hdr, sizeof(hdr),
+        "HTTP/1.1 %" PRId64 " %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n",
+        status, nami_http_reason(status), blen, close_conn ? "close" : "keep-alive"
+    );
+    if (hlen > 0) nami_http_wbuf_append(c, hdr, (size_t)hlen);
+    if (blen > 0) nami_http_wbuf_append(c, body, blen);
+    c->close_after_write = close_conn;
+}
+
+/* Returns: 0 = need more data, 1 = response queued, -1 = fatal error/close */
+static inline int nami_http_try_process(nami_http_conn_t* c, nami_fn_HttpRequest_to_HttpResponse_t handler) {
+    if (c->rlen == 0) return 0;
+    c->rbuf[c->rlen] = '\0';
+    char* header_end = strstr(c->rbuf, "\r\n\r\n");
+    if (!header_end) {
+        if (c->rlen >= NAMI_HTTP_MAX_HEADER_BYTES) {
+            nami_http_queue_simple(c, 431, "Request Header Fields Too Large\n", true);
+            return 1;
         }
-        ssize_t n = recv(client_fd, raw + rlen, cap - rlen - 1, 0);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            free(raw);
-            close(client_fd);
-            return;
-        }
-        if (n == 0) {
-            free(raw);
-            close(client_fd);
-            return;
-        }
-        rlen += (size_t)n;
-        raw[rlen] = '\0';
-        header_end = strstr(raw, "\r\n\r\n");
+        return 0;
     }
 
-    size_t hdr_len = (size_t)(header_end - raw);
-    char* first_crlf = strstr(raw, "\r\n");
+    size_t hdr_len = (size_t)(header_end - c->rbuf);
+    if (hdr_len >= NAMI_HTTP_MAX_HEADER_BYTES) {
+        nami_http_queue_simple(c, 431, "Request Header Fields Too Large\n", true);
+        return 1;
+    }
+
+    /* Find Content-Length and Connection without mutating buffer until full request arrives. */
+    size_t content_len = 0;
+    bool has_cl = false;
+    bool bad_cl = false;
+    bool cl_too_large = false;
+    bool is_http10 = false;
+    bool conn_close = false;
+    bool conn_keep = false;
+
+    const char* first_crlf = strstr(c->rbuf, "\r\n");
     if (!first_crlf || first_crlf > header_end) {
-        nami_http_send_simple(client_fd, 400, "Bad Request\n");
-        free(raw);
-        close(client_fd);
-        return;
+        nami_http_queue_simple(c, 400, "Bad Request\n", true);
+        return 1;
     }
-    *first_crlf = '\0';
-    char* sp1 = strchr(raw, ' ');
-    char* sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
-    if (!sp1 || !sp2 || sp1 == raw || sp2 == sp1 + 1) {
-        nami_http_send_simple(client_fd, 400, "Bad Request\n");
-        free(raw);
-        close(client_fd);
-        return;
+    const char* sp1 = (const char*)memchr(c->rbuf, ' ', (size_t)(first_crlf - c->rbuf));
+    const char* sp2 = sp1 ? (const char*)memchr(sp1 + 1, ' ', (size_t)(first_crlf - (sp1 + 1))) : NULL;
+    if (!sp1 || !sp2 || sp1 == c->rbuf || sp2 == sp1 + 1) {
+        nami_http_queue_simple(c, 400, "Bad Request\n", true);
+        return 1;
     }
-    *sp1 = '\0';
-    *sp2 = '\0';
-    const char* method_c = raw;
+    size_t vlen = (size_t)(first_crlf - (sp2 + 1));
+    if (vlen >= 8 && strncmp(sp2 + 1, "HTTP/1.0", 8) == 0) is_http10 = true;
+
+    const char* scan = first_crlf + 2;
+    while (scan < header_end) {
+        const char* next = strstr(scan, "\r\n");
+        if (!next || next > header_end) next = header_end;
+        const char* colon = (const char*)memchr(scan, ':', (size_t)(next - scan));
+        if (colon && colon > scan) {
+            size_t klen = (size_t)(colon - scan);
+            const char* val = colon + 1;
+            while (val < next && (*val == ' ' || *val == '\t')) val++;
+            size_t slen = (size_t)(next - val);
+            if (klen == 14 && nami_http_str_has_ci(scan, "content-length") && (size_t)(colon - scan) == 14) {
+                char tmp_cl[64];
+                if (slen >= sizeof(tmp_cl)) {
+                    bad_cl = true;
+                } else {
+                    memcpy(tmp_cl, val, slen);
+                    tmp_cl[slen] = '\0';
+                    size_t parsed = 0;
+                    if (!nami_http_parse_cl(tmp_cl, &parsed)) bad_cl = true;
+                    else if (has_cl && parsed != content_len) bad_cl = true;
+                    else {
+                        has_cl = true;
+                        content_len = parsed;
+                        if (content_len > NAMI_HTTP_MAX_BODY_BYTES) cl_too_large = true;
+                    }
+                }
+            } else if (klen == 10 && nami_http_str_has_ci(scan, "connection") && (size_t)(colon - scan) == 10) {
+                char tmp_conn[64];
+                size_t cl = slen < sizeof(tmp_conn) - 1 ? slen : sizeof(tmp_conn) - 1;
+                memcpy(tmp_conn, val, cl);
+                tmp_conn[cl] = '\0';
+                if (nami_http_str_has_ci(tmp_conn, "close")) conn_close = true;
+                if (nami_http_str_has_ci(tmp_conn, "keep-alive")) conn_keep = true;
+            }
+        }
+        scan = next + 2;
+    }
+
+    if (bad_cl || cl_too_large) {
+        if (cl_too_large) nami_http_queue_simple(c, 413, "Payload Too Large\n", true);
+        else nami_http_queue_simple(c, 400, "Bad Request\n", true);
+        return 1;
+    }
+
+    size_t req_total = hdr_len + 4 + content_len;
+    if (c->rlen < req_total) {
+        return 0; /* wait for remaining body bytes */
+    }
+
+    /* Full request is available; now parse in-place. */
+    char* m_end = (char*)sp1;
+    char* t_end = (char*)sp2;
+    char* fl_end = (char*)first_crlf;
+    *m_end = '\0';
+    *t_end = '\0';
+    *fl_end = '\0';
+
+    const char* method_c = c->rbuf;
     const char* target_c = sp1 + 1;
     const char* qmark = strchr(target_c, '?');
     nami_str_t method_s = nami_http_srv_str(method_c, strlen(method_c));
@@ -750,12 +882,7 @@ static inline void nami_http_handle_client(int client_fd, nami_fn_HttpRequest_to
         : nami_str_lit("");
 
     nami_map_string_string_t hdrs = (nami_map_string_string_t){ .entries = NULL, .length = 0, .cap = 0 };
-    bool has_cl = false;
-    size_t content_len = 0;
-    bool bad_cl = false;
-    bool cl_too_large = false;
-
-    char* line = first_crlf + 2;
+    char* line = fl_end + 2;
     while (line < header_end) {
         char* next = strstr(line, "\r\n");
         if (!next || next > header_end) next = header_end;
@@ -767,18 +894,6 @@ static inline void nami_http_handle_client(int client_fd, nami_fn_HttpRequest_to
             for (char* p = key; *p; p++) *p = (char)tolower((unsigned char)*p);
             char* val = colon + 1;
             while (*val == ' ' || *val == '\t') val++;
-            if (strcmp(key, "content-length") == 0) {
-                size_t parsed = 0;
-                if (!nami_http_parse_cl(val, &parsed)) {
-                    bad_cl = true;
-                } else if (has_cl && parsed != content_len) {
-                    bad_cl = true;
-                } else {
-                    has_cl = true;
-                    content_len = parsed;
-                    if (content_len > NAMI_HTTP_MAX_BODY_BYTES) cl_too_large = true;
-                }
-            }
             nami_str_t ks = nami_http_srv_str(key, strlen(key));
             nami_str_t vs = nami_http_srv_str(val, strlen(val));
             nami_map_string_string_t_set(&hdrs, ks, vs);
@@ -788,20 +903,8 @@ static inline void nami_http_handle_client(int client_fd, nami_fn_HttpRequest_to
         line = next + 2;
     }
 
-    if (bad_cl || cl_too_large) {
-        nami_str_release(method_s);
-        nami_str_release(path_s);
-        nami_str_release(query_s);
-        nami_map_string_string_t_free(&hdrs);
-        free(raw);
-        if (cl_too_large) nami_http_send_simple(client_fd, 413, "Payload Too Large\n");
-        else nami_http_send_simple(client_fd, 400, "Bad Request\n");
-        close(client_fd);
-        return;
-    }
-
     nami_str_t body_s = nami_str_lit("");
-    if (has_cl && content_len > 0) {
+    if (content_len > 0) {
         char* bbuf = NULL;
         body_s = nami_str_alloc(content_len + 1, &bbuf);
         if (!bbuf) {
@@ -809,38 +912,22 @@ static inline void nami_http_handle_client(int client_fd, nami_fn_HttpRequest_to
             nami_str_release(path_s);
             nami_str_release(query_s);
             nami_map_string_string_t_free(&hdrs);
-            free(raw);
-            nami_http_send_simple(client_fd, 500, "Internal Server Error\n");
-            close(client_fd);
-            return;
+            nami_http_queue_simple(c, 500, "Internal Server Error\n", true);
+            return 1;
         }
-        size_t already_read = rlen - (hdr_len + 4);
-        if (already_read > content_len) already_read = content_len;
-        if (already_read > 0) memcpy(bbuf, raw + hdr_len + 4, already_read);
-        size_t got = already_read;
-        while (got < content_len) {
-            ssize_t n = recv(client_fd, bbuf + got, content_len - got, 0);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            if (n == 0) break;
-            got += (size_t)n;
-        }
-        bbuf[got] = '\0';
-        if (got < content_len) {
-            nami_str_release(method_s);
-            nami_str_release(path_s);
-            nami_str_release(query_s);
-            nami_str_release(body_s);
-            nami_map_string_string_t_free(&hdrs);
-            free(raw);
-            nami_http_send_simple(client_fd, 400, "Incomplete Request Body\n");
-            close(client_fd);
-            return;
-        }
+        memcpy(bbuf, c->rbuf + hdr_len + 4, content_len);
+        bbuf[content_len] = '\0';
     }
-    free(raw);
+
+    /* Consume this request from rbuf, keeping any pipelined bytes. */
+    size_t leftover = c->rlen - req_total;
+    if (leftover > 0) memmove(c->rbuf, c->rbuf + req_total, leftover);
+    c->rlen = leftover;
+    c->req_count++;
+
+    bool keep_alive = is_http10 ? conn_keep : !conn_close;
+    if (c->req_count >= NAMI_HTTP_MAX_REQS) keep_alive = false;
+    c->keep_alive = keep_alive;
 
     HttpRequest req = (HttpRequest){
         .method = method_s,
@@ -856,10 +943,13 @@ static inline void nami_http_handle_client(int client_fd, nami_fn_HttpRequest_to
     char status_line[160];
     int slen = snprintf(
         status_line, sizeof(status_line),
-        "HTTP/1.1 %" PRId64 " %s\r\nContent-Length: %zu\r\nConnection: close\r\n",
-        resp.status, nami_http_reason(resp.status), blen
+        "HTTP/1.1 %" PRId64 " %s\r\nContent-Length: %zu\r\nConnection: %s\r\n",
+        resp.status, nami_http_reason(resp.status), blen, keep_alive ? "keep-alive" : "close"
     );
-    bool ok = slen > 0 && nami_http_send_all(client_fd, status_line, (size_t)slen);
+    c->wlen = 0;
+    c->wsent = 0;
+    c->close_after_write = !keep_alive;
+    bool ok = slen > 0 && nami_http_wbuf_append(c, status_line, (size_t)slen);
     if (ok && resp.headers.entries) {
         for (int64_t i = 0; i < resp.headers.cap && ok; i++) {
             if (resp.headers.entries[i].state != 1) continue;
@@ -867,19 +957,18 @@ static inline void nami_http_handle_client(int client_fd, nami_fn_HttpRequest_to
             const char* v = resp.headers.entries[i].value.ptr;
             /* Drop any response header entry containing CR or LF (CRLF injection defense). */
             if (nami_http_has_crlf(k) || nami_http_has_crlf(v)) continue;
-            if (!nami_http_send_all(client_fd, k, strlen(k))
-                || !nami_http_send_all(client_fd, ": ", 2)
-                || !nami_http_send_all(client_fd, v, strlen(v))
-                || !nami_http_send_all(client_fd, "\r\n", 2)) {
+            if (!nami_http_wbuf_append(c, k, strlen(k))
+                || !nami_http_wbuf_append(c, ": ", 2)
+                || !nami_http_wbuf_append(c, v, strlen(v))
+                || !nami_http_wbuf_append(c, "\r\n", 2)) {
                 ok = false;
             }
         }
     }
-    if (ok) ok = nami_http_send_all(client_fd, "\r\n", 2);
-    if (ok && blen > 0) nami_http_send_all(client_fd, resp.body.ptr, blen);
-
+    if (ok) ok = nami_http_wbuf_append(c, "\r\n", 2);
+    if (ok && blen > 0) ok = nami_http_wbuf_append(c, resp.body.ptr, blen);
     HttpResponse_release(&resp);
-    close(client_fd);
+    return ok ? 1 : -1;
 }
 #endif
 
@@ -919,20 +1008,185 @@ static inline nami_tuple_bool_opt_error_t serveOn(nami_str_t host, int64_t port,
         return (nami_tuple_bool_opt_error_t){ .v0 = false, .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = em } } };
     }
     freeaddrinfo(res);
-    if (listen(listen_fd, 64) < 0) {
+    if (listen(listen_fd, 128) < 0) {
         int err = errno;
         close(listen_fd);
         nami_str_t em = nami_http_srv_errno_str(err);
         return (nami_tuple_bool_opt_error_t){ .v0 = false, .v1 = (nami_opt_error_t){ .has_value = true, .value = (nami_error_t){ .message = em } } };
     }
+    nami_http_set_nonblock(listen_fd);
+
+    nami_http_conn_t* conns = (nami_http_conn_t*)calloc(NAMI_HTTP_MAX_CONNS, sizeof(nami_http_conn_t));
+    struct pollfd* pfds = (struct pollfd*)malloc((NAMI_HTTP_MAX_CONNS + 1) * sizeof(struct pollfd));
+    if (!conns || !pfds) {
+        free(conns);
+        free(pfds);
+        close(listen_fd);
+        return nami_http_srv_err("out of memory");
+    }
+    for (int i = 0; i < NAMI_HTTP_MAX_CONNS; i++) conns[i].fd = -1;
+
     for (;;) {
-        int client_fd = accept(listen_fd, NULL, NULL);
-        if (client_fd < 0) {
+        int nfds = 0;
+        pfds[nfds].fd = listen_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+
+        int map_idx[NAMI_HTTP_MAX_CONNS];
+        for (int i = 0; i < NAMI_HTTP_MAX_CONNS; i++) {
+            if (conns[i].fd < 0) continue;
+            pfds[nfds].fd = conns[i].fd;
+            pfds[nfds].events = (conns[i].wlen > conns[i].wsent) ? POLLOUT : POLLIN;
+            pfds[nfds].revents = 0;
+            map_idx[nfds] = i;
+            nfds++;
+        }
+
+        int rc = poll(pfds, (nfds_t)nfds, 1000);
+        if (rc < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        nami_http_handle_client(client_fd, handler);
+        int64_t now = nami_http_now_ms();
+
+        /* Accept any pending connections */
+        if (pfds[0].revents & POLLIN) {
+            for (;;) {
+                int cfd = accept(listen_fd, NULL, NULL);
+                if (cfd < 0) {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                int slot = -1;
+                for (int i = 0; i < NAMI_HTTP_MAX_CONNS; i++) {
+                    if (conns[i].fd < 0) { slot = i; break; }
+                }
+                if (slot < 0) {
+                    close(cfd);
+                    continue;
+                }
+                nami_http_set_nonblock(cfd);
+                int one = 1;
+                setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+                conns[slot].fd = cfd;
+                conns[slot].rcap = 4096;
+                conns[slot].rbuf = (char*)malloc(conns[slot].rcap);
+                conns[slot].rlen = 0;
+                conns[slot].wlen = conns[slot].wsent = 0;
+                conns[slot].keep_alive = true;
+                conns[slot].close_after_write = false;
+                conns[slot].req_count = 0;
+                conns[slot].last_active_ms = now;
+                if (!conns[slot].rbuf) {
+                    nami_http_conn_free(&conns[slot]);
+                }
+            }
+        }
+
+        /* Service client sockets */
+        for (int p = 1; p < nfds; p++) {
+            int i = map_idx[p];
+            nami_http_conn_t* c = &conns[i];
+            if (c->fd < 0) continue;
+            short ev = pfds[p].revents;
+            if (ev & (POLLERR | POLLHUP | POLLNVAL)) {
+                nami_http_conn_free(c);
+                continue;
+            }
+            if ((ev & POLLIN) && c->wlen == c->wsent) {
+                bool drop = false;
+                for (;;) {
+                    if (c->rcap - c->rlen - 1 < 1024) {
+                        size_t ncap = c->rcap * 2;
+                        if (ncap > NAMI_HTTP_MAX_HEADER_BYTES + NAMI_HTTP_MAX_BODY_BYTES + 4096) {
+                            drop = true;
+                            break;
+                        }
+                        char* nr = (char*)realloc(c->rbuf, ncap);
+                        if (!nr) { drop = true; break; }
+                        c->rbuf = nr;
+                        c->rcap = ncap;
+                    }
+                    ssize_t n = recv(c->fd, c->rbuf + c->rlen, c->rcap - c->rlen - 1, 0);
+                    if (n > 0) {
+                        c->rlen += (size_t)n;
+                        c->last_active_ms = now;
+                    } else if (n == 0) {
+                        drop = true;
+                        break;
+                    } else {
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        if (errno == EINTR) continue;
+                        drop = true;
+                        break;
+                    }
+                }
+                if (drop && c->rlen == 0) {
+                    nami_http_conn_free(c);
+                    continue;
+                }
+                int pr = nami_http_try_process(c, handler);
+                if (pr < 0) {
+                    nami_http_conn_free(c);
+                    continue;
+                }
+                if (pr > 0) {
+                    /* Attempt immediate flush to avoid an extra poll round-trip. */
+                    while (c->wsent < c->wlen) {
+                        ssize_t s = send(c->fd, c->wbuf + c->wsent, c->wlen - c->wsent, 0);
+                        if (s > 0) {
+                            c->wsent += (size_t)s;
+                            c->last_active_ms = now;
+                        } else if (s < 0 && errno == EINTR) {
+                            continue;
+                        } else if (s < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                            break;
+                        } else {
+                            nami_http_conn_free(c);
+                            break;
+                        }
+                    }
+                    if (c->fd >= 0 && c->wsent == c->wlen) {
+                        c->wlen = c->wsent = 0;
+                        if (c->close_after_write) {
+                            nami_http_conn_free(c);
+                            continue;
+                        }
+                    }
+                }
+            } else if ((ev & POLLOUT) && c->wlen > c->wsent) {
+                while (c->wsent < c->wlen) {
+                    ssize_t s = send(c->fd, c->wbuf + c->wsent, c->wlen - c->wsent, 0);
+                    if (s > 0) {
+                        c->wsent += (size_t)s;
+                        c->last_active_ms = now;
+                    } else if (s < 0 && errno == EINTR) {
+                        continue;
+                    } else if (s < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                        break;
+                    } else {
+                        nami_http_conn_free(c);
+                        break;
+                    }
+                }
+                if (c->fd >= 0 && c->wsent == c->wlen) {
+                    c->wlen = c->wsent = 0;
+                    if (c->close_after_write) {
+                        nami_http_conn_free(c);
+                        continue;
+                    }
+                }
+            } else if (now - c->last_active_ms > NAMI_HTTP_IDLE_MS) {
+                nami_http_conn_free(c);
+            }
+        }
     }
+
+    for (int i = 0; i < NAMI_HTTP_MAX_CONNS; i++) nami_http_conn_free(&conns[i]);
+    free(conns);
+    free(pfds);
     close(listen_fd);
     return (nami_tuple_bool_opt_error_t){ .v0 = true, .v1 = (nami_opt_error_t){ .has_value = false } };
 #endif
