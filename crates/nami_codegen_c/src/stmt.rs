@@ -357,14 +357,31 @@ impl CGenerator {
                                     val_ty
                                 }
                                 Type::Nullable(unwrapped) => {
+                                    let is_niche = matches!(
+                                        unwrapped.as_ref(),
+                                        Type::Named(n)
+                                            if self.ref_types.contains(n) && n != "JsonValue"
+                                    );
+                                    let ret_is_niche = self.is_niche_opt(&self.current_return_ty);
                                     let ret_c = c_type_name(&self.current_return_ty)?;
                                     self.write_indent();
-                                    writeln!(self.out, "if (!{tmp}.has_value) {{").unwrap();
+                                    if is_niche {
+                                        writeln!(self.out, "if ({tmp} == NULL) {{").unwrap();
+                                    } else {
+                                        writeln!(self.out, "if (!{tmp}.has_value) {{").unwrap();
+                                    }
                                     self.indent += 1;
                                     self.emit_all_releases(None);
                                     self.write_indent();
-                                    writeln!(self.out, "return ({ret_c}){{ .has_value = false }};")
+                                    if ret_is_niche {
+                                        writeln!(self.out, "return NULL;").unwrap();
+                                    } else {
+                                        writeln!(
+                                            self.out,
+                                            "return ({ret_c}){{ .has_value = false }};"
+                                        )
                                         .unwrap();
+                                    }
                                     self.indent -= 1;
                                     self.write_indent();
                                     writeln!(self.out, "}}").unwrap();
@@ -372,7 +389,11 @@ impl CGenerator {
                                     let val_ty = (**unwrapped).clone();
                                     let decl = format_var_decl(*mutable, &val_ty, name)?;
                                     self.write_indent();
-                                    writeln!(self.out, "{decl} = {tmp}.value;").unwrap();
+                                    if is_niche {
+                                        writeln!(self.out, "{decl} = {tmp};").unwrap();
+                                    } else {
+                                        writeln!(self.out, "{decl} = {tmp}.value;").unwrap();
+                                    }
                                     val_ty
                                 }
                                 other => {

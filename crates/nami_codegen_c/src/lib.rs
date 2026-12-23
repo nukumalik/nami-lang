@@ -163,6 +163,14 @@ impl CGenerator {
         }
     }
 
+    fn is_niche_opt(&self, ty: &Type) -> bool {
+        matches!(
+            ty,
+            Type::Nullable(inner)
+                if matches!(inner.as_ref(), Type::Named(n) if self.ref_types.contains(n) && n != "JsonValue")
+        )
+    }
+
     fn next_tmp(&mut self, prefix: &str) -> String {
         let id = self.tmp_counter;
         self.tmp_counter += 1;
@@ -482,6 +490,11 @@ impl CGenerator {
         writeln!(self.out, "#ifdef NAMI_ARC_DEBUG").unwrap();
         writeln!(self.out, "static int64_t nami_arc_live = 0;").unwrap();
         writeln!(self.out, "#endif").unwrap();
+        writeln!(
+            self.out,
+            "#if defined(__GNUC__) || defined(__clang__)\nstatic __attribute__((cold, noinline, noreturn)) void nami_oom(void) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n#else\nstatic void nami_oom(void) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n#endif"
+        )
+        .unwrap();
         writeln!(
             self.out,
             "typedef struct {{ const char* ptr; int64_t* rc; }} nami_str_t;"
@@ -851,11 +864,15 @@ impl CGenerator {
                     "typedef struct {{ {s_name} ptr; }} nami_weak_{s_name}_t;"
                 )
                 .unwrap();
-                writeln!(
-                    self.out,
-                    "typedef struct {{ bool has_value; {s_name} value; }} nami_opt_{s_name}_t;"
-                )
-                .unwrap();
+                if s_name == "JsonValue" {
+                    writeln!(
+                        self.out,
+                        "typedef struct {{ bool has_value; {s_name} value; }} nami_opt_{s_name}_t;"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(self.out, "typedef {s_name} nami_opt_{s_name}_t;").unwrap();
+                }
                 opt_struct_types.insert(s_name.clone());
             } else {
                 writeln!(self.out, "typedef struct {s_name}_s {s_name};").unwrap();

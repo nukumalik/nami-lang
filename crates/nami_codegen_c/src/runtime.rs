@@ -351,7 +351,7 @@ impl CGenerator {
                 }
                 writeln!(
                     self.out,
-                    "static inline {s_name} {s_name}_new({s_name}_box init) {{ {s_name} box = ({s_name})malloc(sizeof({s_name}_box)); if (!box) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} *box = init; box->strong_rc = 1; box->weak_rc = 1;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return box; }}"
+                    "static inline {s_name} {s_name}_new({s_name}_box init) {{ {s_name} box = ({s_name})malloc(sizeof({s_name}_box)); if (!box) nami_oom(); *box = init; box->strong_rc = 1; box->weak_rc = 1;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    return box; }}"
                 )
                 .unwrap();
                 writeln!(
@@ -380,21 +380,39 @@ impl CGenerator {
                     "static inline void nami_weak_{s_name}_t_release(nami_weak_{s_name}_t* w) {{ if (w->ptr) {{ if (--(w->ptr->weak_rc) == 0) {{ free(w->ptr);\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n    }} w->ptr = NULL; }} }}"
                 )
                 .unwrap();
-                writeln!(
-                    self.out,
-                    "static inline nami_opt_{s_name}_t nami_weak_{s_name}_t_load(nami_weak_{s_name}_t w) {{ if (w.ptr && w.ptr->strong_rc > 0) {{ w.ptr->strong_rc++; return (nami_opt_{s_name}_t){{ .has_value = true, .value = w.ptr }}; }} return (nami_opt_{s_name}_t){{ .has_value = false, .value = NULL }}; }}"
-                )
-                .unwrap();
-                writeln!(
-                    self.out,
-                    "static inline nami_opt_{s_name}_t nami_opt_{s_name}_t_retain(nami_opt_{s_name}_t o) {{ if (o.has_value) o.value = {s_name}_retain(o.value); return o; }}"
-                )
-                .unwrap();
-                writeln!(
-                    self.out,
-                    "static inline void nami_opt_{s_name}_t_release(nami_opt_{s_name}_t* o) {{ if (o->has_value) {s_name}_release(&o->value); }}"
-                )
-                .unwrap();
+                if s_name == "JsonValue" {
+                    writeln!(
+                        self.out,
+                        "static inline nami_opt_{s_name}_t nami_weak_{s_name}_t_load(nami_weak_{s_name}_t w) {{ if (w.ptr && w.ptr->strong_rc > 0) {{ w.ptr->strong_rc++; return (nami_opt_{s_name}_t){{ .has_value = true, .value = w.ptr }}; }} return (nami_opt_{s_name}_t){{ .has_value = false, .value = NULL }}; }}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        self.out,
+                        "static inline nami_opt_{s_name}_t nami_opt_{s_name}_t_retain(nami_opt_{s_name}_t o) {{ if (o.has_value) o.value = {s_name}_retain(o.value); return o; }}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        self.out,
+                        "static inline void nami_opt_{s_name}_t_release(nami_opt_{s_name}_t* o) {{ if (o->has_value) {s_name}_release(&o->value); }}"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        self.out,
+                        "static inline nami_opt_{s_name}_t nami_weak_{s_name}_t_load(nami_weak_{s_name}_t w) {{ if (w.ptr && w.ptr->strong_rc > 0) {{ w.ptr->strong_rc++; return w.ptr; }} return NULL; }}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        self.out,
+                        "static inline nami_opt_{s_name}_t nami_opt_{s_name}_t_retain(nami_opt_{s_name}_t o) {{ return {s_name}_retain(o); }}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        self.out,
+                        "static inline void nami_opt_{s_name}_t_release(nami_opt_{s_name}_t* o) {{ {s_name}_release(o); }}"
+                    )
+                    .unwrap();
+                }
                 continue;
             }
             if !fields.iter().any(|(_, fty)| self.type_has_heap(fty)) {

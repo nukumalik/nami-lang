@@ -32,7 +32,7 @@ All benchmark source files and the automated runner are located in [`benchmarks/
 - **`map` (cached hash, #1 fastest):** **83.81 ms** — beats **Rust** (98.49 ms), **C `-O2`** (109.71 ms), **Node.js** (**2.01× faster**), and **Python 3** (**2.69× faster**).
 - **`format_spec` (single-pass 256B stack buffer):** **15.02 ms** (down from 30.04 ms / 71.05 ms, **2.00× faster** than 2-pass) — within **1.04× of C `-O2`** (14.38 ms) and **1.06× of Rust** (14.15 ms), **3.02× faster than Node.js** with **32× less RAM** (1.9 MB vs 61.0 MB).
 - **`switch_dispatch`:** **1.70 ms** — beats **C `-O2`** (1.74 ms), **18.19× faster than Node.js**, **138.70× faster than Python 3**.
-- **`ref_weak`:** **17.45 ms** (**1.40× faster than Rust**, **27.83× faster than Python 3**, **32.43× faster than Node.js**).
+- **`ref_weak` (niche `ref type` `T?`):** **12.06 ms** (down from 17.45 ms, **1.45× faster**) — **1.92× faster than Rust**, **34.89× faster than Python 3**, and **54.61× faster than Node.js** (with **148× less RAM**).
 - **Binary size:** **15.6–36.8 KB** across all 9 suites.
 
 ## Results Summary
@@ -79,11 +79,11 @@ Allocates 1,000,000 `parent`/`child` pairs where `parent.child` is strong and `c
 
 | Language      |  Median Time |  Min Time | Compile Time | Binary Size |   Peak RSS |       vs Nami |
 | ------------- | -----------: | --------: | -----------: | ----------: | ---------: | ------------: |
-| C (GCC -O2)   |      0.50 ms |   0.45 ms |      65.6 ms |     15.7 KB |   1,772 KB | 34.98× faster |
-| **Nami v0.3** | **17.32 ms** |  16.66 ms |      99.1 ms |     15.9 KB |   1,772 KB |         1.00× |
-| Rust (`-O`)   |     23.49 ms |  23.07 ms |     109.6 ms |  4,390.0 KB |   2,212 KB |  1.36× slower |
-| Python 3      |    432.18 ms | 427.45 ms |            — |           — |  10,040 KB | 24.96× slower |
-| Node.js       |    477.20 ms | 472.11 ms |            — |           — | 264,540 KB | 27.56× slower |
+| C (GCC -O2)*  |      0.76 ms |   0.61 ms |      69.8 ms |     15.7 KB |   1,768 KB | 15.93× faster* |
+| **Nami v0.3** | **12.06 ms** |  11.77 ms |     101.4 ms |     15.9 KB |   1,772 KB |          1.00× |
+| Rust (`-O`)   |     23.14 ms |  22.07 ms |     108.7 ms |  4,390.0 KB |   2,368 KB |   1.92× slower |
+| Python 3      |    420.66 ms | 419.75 ms |            — |           — |  10,076 KB |  34.89× slower |
+| Node.js       |    658.49 ms | 539.41 ms |            — |           — | 261,652 KB |  54.61× slower |
 
 _\*In `benchmarks/ref_weak/bench.c`, GCC `-O2` elides non-escaping `malloc`/`free` pairs. Nami executes all 2,000,000 real heap allocations/deallocations (`ARC_LIVE=0` under `-DNAMI_ARC_DEBUG`)._
 

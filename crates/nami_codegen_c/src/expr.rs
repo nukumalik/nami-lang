@@ -380,21 +380,30 @@ impl CGenerator {
                             }
                         }
                         Type::Nullable(_) => {
-                            let tmp = self.next_tmp("wopt");
-                            let opt_c = c_type_name(&actual)?;
-                            self.write_indent();
-                            writeln!(self.out, "const {opt_c} {tmp} = {raw_c};").unwrap();
-                            Ok(format!(
-                                "({tmp}.has_value ? {weak_ty}_from_strong({tmp}.value) : ({weak_ty}){{ .ptr = NULL }})"
-                            ))
+                            if self.is_niche_opt(&actual) {
+                                Ok(format!("{weak_ty}_from_strong({raw_c})"))
+                            } else {
+                                let tmp = self.next_tmp("wopt");
+                                let opt_c = c_type_name(&actual)?;
+                                self.write_indent();
+                                writeln!(self.out, "const {opt_c} {tmp} = {raw_c};").unwrap();
+                                Ok(format!(
+                                    "({tmp}.has_value ? {weak_ty}_from_strong({tmp}.value) : ({weak_ty}){{ .ptr = NULL }})"
+                                ))
+                            }
                         }
                         _ => Ok(format!("{weak_ty}_from_strong({raw_c})")),
                     };
                 }
                 Type::Nullable(inner) => {
+                    let is_niche = self.is_niche_opt(exp);
                     let opt_ty = c_type_name(exp)?;
                     if matches!(expr.kind, ExprKind::Null) {
-                        return Ok(format!("({opt_ty}){{ .has_value = false }}"));
+                        return Ok(if is_niche {
+                            "NULL".to_string()
+                        } else {
+                            format!("({opt_ty}){{ .has_value = false }}")
+                        });
                     }
                     let actual = self.infer_expr(expr);
                     if let Type::Weak(_) = actual {
@@ -409,9 +418,11 @@ impl CGenerator {
                         } else {
                             raw_inner_c
                         };
-                        return Ok(format!(
-                            "({opt_ty}){{ .has_value = true, .value = {inner_c} }}"
-                        ));
+                        return Ok(if is_niche {
+                            inner_c
+                        } else {
+                            format!("({opt_ty}){{ .has_value = true, .value = {inner_c} }}")
+                        });
                     }
                 }
                 Type::Map(_, _) => {
@@ -533,9 +544,14 @@ impl CGenerator {
                                     };
                                 parts.push(format!(".{fname} = {val_c}"));
                             } else if matches!(fty, Type::Nullable(_)) {
-                                let opt_ty = c_type_name(fty)?;
-                                parts
-                                    .push(format!(".{fname} = ({opt_ty}){{ .has_value = false }}"));
+                                if self.is_niche_opt(fty) {
+                                    parts.push(format!(".{fname} = NULL"));
+                                } else {
+                                    let opt_ty = c_type_name(fty)?;
+                                    parts.push(format!(
+                                        ".{fname} = ({opt_ty}){{ .has_value = false }}"
+                                    ));
+                                }
                             } else if matches!(fty, Type::Weak(_)) {
                                 let weak_ty = c_type_name(fty)?;
                                 parts.push(format!(".{fname} = ({weak_ty}){{ .ptr = NULL }}"));
@@ -792,8 +808,11 @@ impl CGenerator {
             ExprKind::Null => Ok("NULL".to_string()),
             ExprKind::Ident(name) => {
                 if self.narrowed_non_null.contains(name) {
-                    if matches!(self.lookup(name), Some(Type::Weak(_))) {
+                    let ty = self.lookup(name);
+                    if matches!(ty, Some(Type::Weak(_))) {
                         Ok(format!("{name}.ptr"))
+                    } else if ty.as_ref().is_some_and(|t| self.is_niche_opt(t)) {
+                        Ok(name.clone())
                     } else {
                         Ok(format!("{name}.value"))
                     }
@@ -815,12 +834,20 @@ impl CGenerator {
                         (ExprKind::Ident(name), ExprKind::Null)
                         | (ExprKind::Null, ExprKind::Ident(name)) => {
                             let is_eq = matches!(op, BinaryOp::Eq);
-                            let is_weak = matches!(self.lookup(name), Some(Type::Weak(_)));
+                            let var_ty = self.lookup(name);
+                            let is_weak = matches!(var_ty, Some(Type::Weak(_)));
+                            let is_niche = var_ty.as_ref().is_some_and(|t| self.is_niche_opt(t));
                             return Ok(if is_weak {
                                 if is_eq {
                                     format!("({name}.ptr == NULL || {name}.ptr->strong_rc == 0)")
                                 } else {
                                     format!("({name}.ptr != NULL && {name}.ptr->strong_rc > 0)")
+                                }
+                            } else if is_niche {
+                                if is_eq {
+                                    format!("({name} == NULL)")
+                                } else {
+                                    format!("({name} != NULL)")
                                 }
                             } else if is_eq {
                                 format!("(!{name}.has_value)")
@@ -853,6 +880,13 @@ impl CGenerator {
                         }
                         if matches!(ety, Type::Nullable(_)) {
                             let ec = self.emit_expr(e)?;
+                            if self.is_niche_opt(&ety) {
+                                return Ok(if is_eq {
+                                    format!("({ec} == NULL)")
+                                } else {
+                                    format!("({ec} != NULL)")
+                                });
+                            }
                             return Ok(if is_eq {
                                 format!("(!{ec}.has_value)")
                             } else {
@@ -1298,13 +1332,23 @@ impl CGenerator {
                 let opt_c = c_type_name(&opt_ty)?;
                 let obj_c = self.emit_expr(object)?;
                 let inner_is_ref = matches!(inner.as_ref(), Type::Named(n) if self.ref_types.contains(n));
+                let obj_is_niche = !is_weak
+                    && matches!(
+                        inner.as_ref(),
+                        Type::Named(n) if self.ref_types.contains(n) && n != "JsonValue"
+                    );
+                let opt_is_niche = self.is_niche_opt(&opt_ty);
                 let cond = if is_weak {
                     format!("{obj_c}.ptr != NULL && {obj_c}.ptr->strong_rc > 0")
+                } else if obj_is_niche {
+                    format!("{obj_c} != NULL")
                 } else {
                     format!("{obj_c}.has_value")
                 };
                 let access = if is_weak {
                     format!("{obj_c}.ptr->{property}")
+                } else if obj_is_niche {
+                    format!("{obj_c}->{property}")
                 } else if inner_is_ref {
                     format!("{obj_c}.value->{property}")
                 } else {
@@ -1312,10 +1356,14 @@ impl CGenerator {
                 };
                 let none_val = if matches!(opt_ty, Type::Weak(_)) {
                     format!("({opt_c}){{ .ptr = NULL }}")
+                } else if opt_is_niche {
+                    "NULL".to_string()
                 } else {
                     format!("({opt_c}){{ .has_value = false }}")
                 };
                 if already_nullable {
+                    Ok(format!("({cond} ? {access} : {none_val})"))
+                } else if opt_is_niche {
                     Ok(format!("({cond} ? {access} : {none_val})"))
                 } else {
                     Ok(format!(
