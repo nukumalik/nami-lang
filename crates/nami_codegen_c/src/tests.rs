@@ -1520,3 +1520,36 @@ function main(): void {
     );
     assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
 }
+
+#[test]
+fn std_strings_utf8_methods_and_from_code_point() {
+    let src = r#"
+import { println } from "std/io"
+import { fromCodePoint } from "std/strings"
+function main(): void {
+  const s = "hi🦀!"
+  println(s.charCount())
+  const cs = s.chars()
+  println(cs.length)
+  println(cs[2])
+  const cp = s.codePointAt(2)
+  if (cp != null) { println(cp) } else { println(-1) }
+  println(s.codePointAt(99) == null)
+  println(s.slice(1, 3))
+  println(s.slice(-2, 2))
+  println(`empty=[${s.slice(3, 1)}]`)
+  println(s.indexOf("🦀"))
+  println(s.indexOf(""))
+  println(s.indexOf("z"))
+  println(fromCodePoint(129408))
+  println(`surr=[${fromCodePoint(55296)}]`)
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("std_strings_utf8", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "4\n4\n🦀\n129408\ntrue\ni🦀\nhi\nempty=[]\n2\n0\n-1\n🦀\nsurr=[]"
+    );
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}

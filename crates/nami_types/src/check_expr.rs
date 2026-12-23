@@ -817,6 +817,11 @@ impl TypeChecker {
                                 | "endsWith"
                                 | "replace"
                                 | "split"
+                                | "charCount"
+                                | "chars"
+                                | "codePointAt"
+                                | "slice"
+                                | "indexOf"
                         )
                     {
                         match property.as_str() {
@@ -832,7 +837,79 @@ impl TypeChecker {
                                 }
                                 return Type::String;
                             }
-                            "includes" | "startsWith" | "endsWith" | "split" => {
+                            "charCount" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "string `charCount` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Int;
+                            }
+                            "chars" => {
+                                if !args.is_empty() {
+                                    self.error(
+                                        format!(
+                                            "string `chars` expects 0 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                }
+                                return Type::Array(Box::new(Type::String));
+                            }
+                            "codePointAt" => {
+                                if args.len() != 1 {
+                                    self.error(
+                                        format!(
+                                            "string `codePointAt` expects 1 argument, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                } else {
+                                    let actual =
+                                        self.check_expr_with_expected(&args[0], Some(&Type::Int));
+                                    if !is_assignable(&actual, &Type::Int) {
+                                        self.error(
+                                            format!(
+                                                "string `codePointAt` argument must be `int`, found `{actual}`"
+                                            ),
+                                            args[0].span,
+                                        );
+                                    }
+                                }
+                                return Type::Nullable(Box::new(Type::Int));
+                            }
+                            "slice" => {
+                                if args.len() != 2 {
+                                    self.error(
+                                        format!(
+                                            "string `slice` expects 2 arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    );
+                                } else {
+                                    for arg in args {
+                                        let actual =
+                                            self.check_expr_with_expected(arg, Some(&Type::Int));
+                                        if !is_assignable(&actual, &Type::Int) {
+                                            self.error(
+                                                format!(
+                                                    "string `slice` argument must be `int`, found `{actual}`"
+                                                ),
+                                                arg.span,
+                                            );
+                                        }
+                                    }
+                                }
+                                return Type::String;
+                            }
+                            "includes" | "startsWith" | "endsWith" | "split" | "indexOf" => {
                                 if args.len() != 1 {
                                     self.error(
                                         format!(
@@ -855,6 +932,7 @@ impl TypeChecker {
                                 }
                                 return match property.as_str() {
                                     "split" => Type::Array(Box::new(Type::String)),
+                                    "indexOf" => Type::Int,
                                     _ => Type::Bool,
                                 };
                             }

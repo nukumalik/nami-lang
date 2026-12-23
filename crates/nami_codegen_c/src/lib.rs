@@ -711,6 +711,7 @@ impl CGenerator {
         let uses_io_extra = used.io_extra;
         let uses_fs_extra = used.fs_extra;
         let uses_path = used.path;
+        let uses_strings_utf8 = used.strings_utf8;
         let uses_file_exists = used.file_exists;
         let uses_remove_file = used.remove_file;
         let uses_cwd = used.cwd;
@@ -735,7 +736,7 @@ impl CGenerator {
                 ));
             }
         }
-        if uses_args || uses_split || uses_fs_extra {
+        if uses_args || uses_split || uses_fs_extra || uses_strings_utf8 {
             let a_ty = Type::Array(Box::new(Type::String));
             let a_name = c_type_name(&a_ty)?;
             if array_types.insert(a_name.clone()) {
@@ -1429,6 +1430,9 @@ impl CGenerator {
         }
         if uses_path {
             self.emit_path_runtime();
+        }
+        if uses_strings_utf8 {
+            self.emit_strings_utf8_runtime();
         }
         if uses_file_exists {
             writeln!(

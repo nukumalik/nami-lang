@@ -976,21 +976,27 @@ impl CGenerator {
                                 | "endsWith"
                                 | "replace"
                                 | "split"
+                                | "charCount"
+                                | "chars"
+                                | "codePointAt"
+                                | "slice"
+                                | "indexOf"
                         )
                     {
                         let obj_c = self.emit_expr(object)?;
                         return match property.as_str() {
-                            "trim" | "toUpper" | "toLower" => {
+                            "trim" | "toUpper" | "toLower" | "charCount" | "chars" => {
                                 Ok(format!("nami_str_{property}({obj_c})"))
                             }
-                            "includes" | "startsWith" | "endsWith" | "split" => {
+                            "includes" | "startsWith" | "endsWith" | "split" | "codePointAt"
+                            | "indexOf" => {
                                 let a0 = self.emit_expr(&args[0])?;
                                 Ok(format!("nami_str_{property}({obj_c}, {a0})"))
                             }
-                            "replace" => {
+                            "replace" | "slice" => {
                                 let a0 = self.emit_expr(&args[0])?;
                                 let a1 = self.emit_expr(&args[1])?;
-                                Ok(format!("nami_str_replace({obj_c}, {a0}, {a1})"))
+                                Ok(format!("nami_str_{property}({obj_c}, {a0}, {a1})"))
                             }
                             _ => unreachable!(),
                         };
@@ -1414,9 +1420,13 @@ impl CGenerator {
                     }
                     if obj_ty == Type::String {
                         match property.as_str() {
-                            "trim" | "toUpper" | "toLower" | "replace" => return Type::String,
+                            "trim" | "toUpper" | "toLower" | "replace" | "slice" => {
+                                return Type::String
+                            }
                             "includes" | "startsWith" | "endsWith" => return Type::Bool,
-                            "split" => return Type::Array(Box::new(Type::String)),
+                            "split" | "chars" => return Type::Array(Box::new(Type::String)),
+                            "charCount" | "indexOf" => return Type::Int,
+                            "codePointAt" => return Type::Nullable(Box::new(Type::Int)),
                             _ => {}
                         }
                     }

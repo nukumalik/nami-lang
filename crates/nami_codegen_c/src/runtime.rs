@@ -570,4 +570,165 @@ impl CGenerator {
         writeln!(self.out, "    return res;").unwrap();
         writeln!(self.out, "}}").unwrap();
     }
+
+    pub(super) fn emit_strings_utf8_runtime(&mut self) {
+        let code = r#"
+static inline size_t nami_utf8_next(const unsigned char* s, size_t len, size_t pos, int64_t* out_cp) {
+    if (pos >= len) { if (out_cp) *out_cp = -1; return 0; }
+    unsigned char b0 = s[pos];
+    if (b0 < 0x80) {
+        if (out_cp) *out_cp = (int64_t)b0;
+        return 1;
+    }
+    if ((b0 & 0xE0) == 0xC0 && pos + 1 < len) {
+        unsigned char b1 = s[pos + 1];
+        if ((b1 & 0xC0) == 0x80) {
+            int64_t cp = ((int64_t)(b0 & 0x1F) << 6) | (int64_t)(b1 & 0x3F);
+            if (cp >= 0x80) { if (out_cp) *out_cp = cp; return 2; }
+        }
+    } else if ((b0 & 0xF0) == 0xE0 && pos + 2 < len) {
+        unsigned char b1 = s[pos + 1], b2 = s[pos + 2];
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+            int64_t cp = ((int64_t)(b0 & 0x0F) << 12) | ((int64_t)(b1 & 0x3F) << 6) | (int64_t)(b2 & 0x3F);
+            if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) { if (out_cp) *out_cp = cp; return 3; }
+        }
+    } else if ((b0 & 0xF8) == 0xF0 && pos + 3 < len) {
+        unsigned char b1 = s[pos + 1], b2 = s[pos + 2], b3 = s[pos + 3];
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+            int64_t cp = ((int64_t)(b0 & 0x07) << 18) | ((int64_t)(b1 & 0x3F) << 12) | ((int64_t)(b2 & 0x3F) << 6) | (int64_t)(b3 & 0x3F);
+            if (cp >= 0x10000 && cp <= 0x10FFFF) { if (out_cp) *out_cp = cp; return 4; }
+        }
+    }
+    if (out_cp) *out_cp = 0xFFFD;
+    return 1;
+}
+
+static inline int64_t nami_str_charCount(nami_str_t str) {
+    const unsigned char* s = (const unsigned char*)str.ptr;
+    size_t len = strlen(str.ptr);
+    size_t pos = 0;
+    int64_t count = 0;
+    while (pos < len) {
+        size_t step = nami_utf8_next(s, len, pos, NULL);
+        if (step == 0) break;
+        pos += step;
+        count++;
+    }
+    return count;
+}
+
+static inline nami_arr_string_t nami_str_chars(nami_str_t str) {
+    nami_arr_string_t out = (nami_arr_string_t){ .data = NULL, .length = 0, .cap = 0, .heap = false };
+    const unsigned char* s = (const unsigned char*)str.ptr;
+    size_t len = strlen(str.ptr);
+    size_t pos = 0;
+    while (pos < len) {
+        size_t step = nami_utf8_next(s, len, pos, NULL);
+        if (step == 0) break;
+        char* buf = NULL;
+        nami_str_t ch = nami_str_alloc(step + 1, &buf);
+        if (buf) { memcpy(buf, s + pos, step); buf[step] = '\0'; }
+        nami_arr_string_t_push(&out, ch);
+        nami_str_release(ch);
+        pos += step;
+    }
+    return out;
+}
+
+static inline nami_opt_int_t nami_str_codePointAt(nami_str_t str, int64_t idx) {
+    if (idx < 0) return (nami_opt_int_t){ .has_value = false, .value = 0 };
+    const unsigned char* s = (const unsigned char*)str.ptr;
+    size_t len = strlen(str.ptr);
+    size_t pos = 0;
+    int64_t cur = 0;
+    while (pos < len) {
+        int64_t cp = 0;
+        size_t step = nami_utf8_next(s, len, pos, &cp);
+        if (step == 0) break;
+        if (cur == idx) return (nami_opt_int_t){ .has_value = true, .value = cp };
+        pos += step;
+        cur++;
+    }
+    return (nami_opt_int_t){ .has_value = false, .value = 0 };
+}
+
+static inline nami_str_t nami_str_slice(nami_str_t str, int64_t start, int64_t end) {
+    if (start < 0) start = 0;
+    if (end < 0) end = 0;
+    if (start >= end) return nami_str_lit("");
+    const unsigned char* s = (const unsigned char*)str.ptr;
+    size_t len = strlen(str.ptr);
+    size_t pos = 0, b_start = len, b_end = len;
+    int64_t cur = 0;
+    while (pos < len) {
+        if (cur == start) b_start = pos;
+        if (cur == end) { b_end = pos; break; }
+        size_t step = nami_utf8_next(s, len, pos, NULL);
+        if (step == 0) break;
+        pos += step;
+        cur++;
+    }
+    if (cur <= start) return nami_str_lit("");
+    if (b_end > len) b_end = len;
+    if (b_start >= b_end) return nami_str_lit("");
+    size_t n = b_end - b_start;
+    char* buf = NULL;
+    nami_str_t res = nami_str_alloc(n + 1, &buf);
+    if (buf) { memcpy(buf, s + b_start, n); buf[n] = '\0'; }
+    return res;
+}
+
+static inline int64_t nami_str_indexOf(nami_str_t str, nami_str_t needle) {
+    size_t nlen = strlen(needle.ptr);
+    if (nlen == 0) return 0;
+    const char* hit = strstr(str.ptr, needle.ptr);
+    if (!hit) return -1;
+    size_t target = (size_t)(hit - str.ptr);
+    const unsigned char* s = (const unsigned char*)str.ptr;
+    size_t len = strlen(str.ptr);
+    size_t pos = 0;
+    int64_t cur = 0;
+    while (pos < target && pos < len) {
+        size_t step = nami_utf8_next(s, len, pos, NULL);
+        if (step == 0) break;
+        pos += step;
+        cur++;
+    }
+    return cur;
+}
+
+static inline nami_str_t fromCodePoint(int64_t cp) {
+    if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        return nami_str_lit("");
+    }
+    char tmp[5];
+    size_t n = 0;
+    if (cp < 0x80) {
+        tmp[0] = (char)cp; n = 1;
+    } else if (cp < 0x800) {
+        tmp[0] = (char)(0xC0 | (cp >> 6));
+        tmp[1] = (char)(0x80 | (cp & 0x3F));
+        n = 2;
+    } else if (cp < 0x10000) {
+        tmp[0] = (char)(0xE0 | (cp >> 12));
+        tmp[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        tmp[2] = (char)(0x80 | (cp & 0x3F));
+        n = 3;
+    } else {
+        tmp[0] = (char)(0xF0 | (cp >> 18));
+        tmp[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        tmp[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        tmp[3] = (char)(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+    tmp[n] = '\0';
+    char* buf = NULL;
+    nami_str_t res = nami_str_alloc(n + 1, &buf);
+    if (buf) memcpy(buf, tmp, n + 1);
+    return res;
+}
+"#;
+        self.out.push_str(code);
+        self.out.push('\n');
+    }
 }
