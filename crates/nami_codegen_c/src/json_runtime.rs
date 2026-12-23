@@ -28,7 +28,7 @@ static inline JsonValue JsonValue_retain(JsonValue v) {
     return v;
 }
 
-static inline void JsonValue_release(JsonValue* p) {
+static void JsonValue_release(JsonValue* p) {
     if (!p || !*p) return;
     JsonValue box = *p;
     if (--(box->rc) == 0) {
@@ -109,7 +109,7 @@ static inline uint64_t nami_json_hash(const char* s) {
     return h;
 }
 
-static inline void nami_json_obj_rehash(JsonValue obj, int64_t new_bcap) {
+static void nami_json_obj_rehash(JsonValue obj, int64_t new_bcap) {
     int64_t* nb = (int64_t*)malloc((size_t)new_bcap * sizeof(int64_t));
     if (!nb) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     for (int64_t i = 0; i < new_bcap; i++) nb[i] = -1;
@@ -155,7 +155,7 @@ static inline nami_opt_JsonValue_t JsonValue_at(JsonValue v, int64_t idx) {
     return (nami_opt_JsonValue_t){ .has_value = false, .value = NULL };
 }
 
-static inline void nami_json_arr_push(JsonValue arr, JsonValue item) {
+static void nami_json_arr_push(JsonValue arr, JsonValue item) {
     if (arr->length >= arr->data.arr.cap) {
         int64_t ncap = arr->data.arr.cap == 0 ? 8 : arr->data.arr.cap * 2;
         JsonValue* ni = (JsonValue*)realloc(arr->data.arr.items, (size_t)ncap * sizeof(JsonValue));
@@ -166,7 +166,7 @@ static inline void nami_json_arr_push(JsonValue arr, JsonValue item) {
     arr->data.arr.items[arr->length++] = item;
 }
 
-static inline void nami_json_obj_set(JsonValue obj, nami_str_t key, JsonValue val) {
+static void nami_json_obj_set(JsonValue obj, nami_str_t key, JsonValue val) {
     uint64_t h = 0;
     if (obj->data.obj.bucket_cap > 0 && obj->data.obj.buckets) {
         h = nami_json_hash(key.ptr);
@@ -237,7 +237,7 @@ static inline void nami_jbuf_free(nami_jbuf_t* b) {
     if (b->data != b->stack) free(b->data);
 }
 
-static inline void nami_jbuf_reserve(nami_jbuf_t* b, size_t extra) {
+static void nami_jbuf_reserve(nami_jbuf_t* b, size_t extra) {
     if (b->len + extra + 1 <= b->cap) return;
     size_t ncap = b->cap == 0 ? 64 : b->cap;
     while (ncap < b->len + extra + 1) ncap *= 2;
@@ -274,7 +274,7 @@ static inline void nami_jbuf_append_cstr(nami_jbuf_t* b, const char* s) {
     nami_jbuf_append_mem(b, s, strlen(s));
 }
 
-static inline void nami_jbuf_append_utf8(nami_jbuf_t* b, uint32_t cp) {
+static void nami_jbuf_append_utf8(nami_jbuf_t* b, uint32_t cp) {
     char tmp[4];
     if (cp <= 0x7F) {
         tmp[0] = (char)cp;
@@ -626,7 +626,7 @@ static JsonValue nami_jp_parse_value(nami_jparser_t* jp) {
     return res;
 }
 
-static inline nami_tuple_JsonValue_opt_error_t parseJSON(nami_str_t src) {
+static nami_tuple_JsonValue_opt_error_t parseJSON(nami_str_t src) {
     const char* s = src.ptr ? src.ptr : "";
     nami_jparser_t jp = { s, s + strlen(s), 0, NULL };
     JsonValue val = nami_jp_parse_value(&jp);
@@ -685,7 +685,7 @@ static void nami_jbuf_write_escaped_str(nami_jbuf_t* b, const char* s) {
     nami_jbuf_push(b, '"');
 }
 
-static inline void nami_jbuf_append_int(nami_jbuf_t* b, int64_t val) {
+static void nami_jbuf_append_int(nami_jbuf_t* b, int64_t val) {
     char tmp[32];
     char* end = tmp + sizeof(tmp);
     char* p = end;
@@ -750,7 +750,7 @@ static void nami_json_write_value(nami_jbuf_t* b, JsonValue v) {
     }
 }
 
-static inline nami_str_t toJSON(JsonValue v) {
+static nami_str_t toJSON(JsonValue v) {
     nami_jbuf_t buf;
     nami_jbuf_init(&buf);
     nami_json_write_value(&buf, v);
