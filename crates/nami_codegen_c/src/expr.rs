@@ -652,6 +652,138 @@ impl CGenerator {
             ExprKind::Bool(v) => Ok(if *v { "true" } else { "false" }.to_string()),
             ExprKind::String(s) => Ok(format!("nami_str_lit({})", escape_c_string(s))),
             ExprKind::Template(parts) => {
+                // Fast zero-vsnprintf path for formatted templates with <= 6 bounded parts.
+                let can_fast_fmt = parts.len() <= 6
+                    && parts.iter().any(|p| matches!(p, TemplatePart::Expr { format: Some(_), .. }))
+                    && parts.iter().all(|p| match p {
+                        TemplatePart::Literal(l) => l.len() <= 32,
+                        TemplatePart::Expr { expr: e, format: Some(spec_str) } => {
+                            let ty = self.infer_expr(e);
+                            if let Ok(spec) = parse_format_spec(spec_str) {
+                                match spec {
+                                    FormatKind::IntDec { width, .. }
+                                    | FormatKind::IntHex { width, .. }
+                                    | FormatKind::IntOct { width, .. } => {
+                                        matches!(ty, Type::Int | Type::I32 | Type::U8)
+                                            && width.unwrap_or(0) <= 32
+                                    }
+                                    FormatKind::FixedFloat {
+                                        width, precision, ..
+                                    } => {
+                                        matches!(ty, Type::Float | Type::F32)
+                                            && width.unwrap_or(0) <= 32
+                                            && precision <= 12
+                                            && e.kind != ExprKind::Null
+                                    }
+                                    FormatKind::IntBin { .. } => false,
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    });
+                if can_fast_fmt {
+                    let fb = self.next_tmp("fbuf");
+                    let fp = self.next_tmp("fpos");
+                    let fout = self.next_tmp("fout");
+                    let fstr = self.next_tmp("fstr");
+                    self.write_indent();
+                    writeln!(self.out, "char {fb}[384]; size_t {fp} = 0;").unwrap();
+                    for part in parts {
+                        match part {
+                            TemplatePart::Literal(lit) if !lit.is_empty() => {
+                                let esc = escape_c_string(lit);
+                                let n = lit.len();
+                                self.write_indent();
+                                writeln!(
+                                    self.out,
+                                    "memcpy({fb} + {fp}, {esc}, {n}); {fp} += {n};"
+                                )
+                                .unwrap();
+                            }
+                            TemplatePart::Literal(_) => {}
+                            TemplatePart::Expr {
+                                expr: inner,
+                                format: Some(spec_str),
+                            } => {
+                                let ty = self.infer_expr(inner);
+                                let expr_c = self.emit_expr(inner)?;
+                                let spec = parse_format_spec(spec_str)
+                                    .map_err(|e| CodegenError { message: e })?;
+                                let bit_width = match ty {
+                                    Type::U8 => 8,
+                                    Type::I32 => 32,
+                                    _ => 64,
+                                };
+                                self.write_indent();
+                                match spec {
+                                    FormatKind::IntDec { width, zero_pad } => {
+                                        let w = width.unwrap_or(0);
+                                        let zp = if zero_pad { 1 } else { 0 };
+                                        writeln!(
+                                            self.out,
+                                            "{fp} += nami_buf_int({fb} + {fp}, (int64_t)({expr_c}), 10, 0, {w}, {zp}, {bit_width});"
+                                        )
+                                        .unwrap();
+                                    }
+                                    FormatKind::IntHex {
+                                        width,
+                                        zero_pad,
+                                        upper,
+                                    } => {
+                                        let w = width.unwrap_or(0);
+                                        let zp = if zero_pad { 1 } else { 0 };
+                                        let up = if upper { 1 } else { 0 };
+                                        writeln!(
+                                            self.out,
+                                            "{fp} += nami_buf_int({fb} + {fp}, (int64_t)({expr_c}), 16, {up}, {w}, {zp}, {bit_width});"
+                                        )
+                                        .unwrap();
+                                    }
+                                    FormatKind::IntOct { width, zero_pad } => {
+                                        let w = width.unwrap_or(0);
+                                        let zp = if zero_pad { 1 } else { 0 };
+                                        writeln!(
+                                            self.out,
+                                            "{fp} += nami_buf_int({fb} + {fp}, (int64_t)({expr_c}), 8, 0, {w}, {zp}, {bit_width});"
+                                        )
+                                        .unwrap();
+                                    }
+                                    FormatKind::FixedFloat {
+                                        width,
+                                        precision,
+                                        zero_pad,
+                                    } => {
+                                        let mut fmt = String::from("%");
+                                        if zero_pad {
+                                            fmt.push('0');
+                                        }
+                                        if let Some(w) = width {
+                                            write!(fmt, "{w}").unwrap();
+                                        }
+                                        write!(fmt, ".{precision}f").unwrap();
+                                        writeln!(
+                                            self.out,
+                                            "{{ int _fn = snprintf({fb} + {fp}, sizeof({fb}) - {fp}, \"{fmt}\", (double)({expr_c})); if (_fn > 0 && (size_t)_fn < sizeof({fb}) - {fp}) {fp} += (size_t)_fn; }}"
+                                        )
+                                        .unwrap();
+                                    }
+                                    FormatKind::IntBin { .. } => unreachable!(),
+                                }
+                            }
+                            TemplatePart::Expr { format: None, .. } => unreachable!(),
+                        }
+                    }
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "{fb}[{fp}] = '\\0'; char* {fout} = NULL; nami_str_t {fstr} = nami_str_alloc({fp} + 1, &{fout}); if ({fout}) memcpy({fout}, {fb}, {fp} + 1);"
+                    )
+                    .unwrap();
+                    return Ok(fstr);
+                }
+
                 let mut fmt_buf = String::new();
                 let mut args = Vec::new();
                 for part in parts {

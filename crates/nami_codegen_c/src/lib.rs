@@ -1482,6 +1482,43 @@ impl CGenerator {
             writeln!(self.out, "    return res;").unwrap();
             writeln!(self.out, "}}").unwrap();
             writeln!(self.out).unwrap();
+            self.out.push_str(
+                r#"static inline size_t nami_buf_int(char* dst, int64_t v, int base, int upper, int width, int zero_pad, int bit_width) {
+    static const char dl[] = "0123456789abcdef";
+    static const char du[] = "0123456789ABCDEF";
+    const char* digits = upper ? du : dl;
+    char raw[70];
+    int rlen = 0;
+    int is_neg = 0;
+    uint64_t u;
+    if (base == 10 && v < 0) {
+        is_neg = 1;
+        u = (uint64_t)(-(v + 1)) + UINT64_C(1);
+    } else {
+        u = (uint64_t)v;
+        if (bit_width == 8) u &= UINT64_C(0xFF);
+        else if (bit_width == 32) u &= UINT64_C(0xFFFFFFFF);
+    }
+    if (u == 0) {
+        raw[rlen++] = '0';
+    } else {
+        while (u > 0) { raw[rlen++] = digits[u % (uint64_t)base]; u /= (uint64_t)base; }
+    }
+    int core = rlen + is_neg;
+    int pad = (width > core) ? (width - core) : 0;
+    size_t p = 0;
+    if (zero_pad) {
+        if (is_neg) dst[p++] = '-';
+        for (int i = 0; i < pad; i++) dst[p++] = '0';
+    } else {
+        for (int i = 0; i < pad; i++) dst[p++] = ' ';
+        if (is_neg) dst[p++] = '-';
+    }
+    for (int i = rlen - 1; i >= 0; i--) dst[p++] = raw[i];
+    return p;
+}
+"#,
+            );
         }
 
         if uses_read_file {

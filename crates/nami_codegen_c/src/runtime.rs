@@ -80,7 +80,7 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
-            "static inline void {arr_name}_reserve({arr_name}* a, int64_t need) {{ if (a->heap && a->cap >= need) return; if (need <= 0) return; int64_t ncap = need > 8 ? need : 8; if (a->heap) {{ {elem_c}* nd = ({elem_c}*)realloc(a->data, (size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} a->data = nd; a->cap = ncap; }} else {{ {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} a->data = nd; a->cap = ncap; a->heap = true;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} }}"
+            "static void {arr_name}_reserve({arr_name}* a, int64_t need) {{ if (a->heap && a->cap >= need) return; if (need <= 0) return; int64_t ncap = need > 8 ? need : 8; if (a->heap) {{ {elem_c}* nd = ({elem_c}*)realloc(a->data, (size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} a->data = nd; a->cap = ncap; }} else {{ {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd, a->data, (size_t)a->length * sizeof({elem_c})); }} a->data = nd; a->cap = ncap; a->heap = true;\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} }}"
         )
         .unwrap();
         writeln!(
@@ -102,7 +102,7 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
-            "static inline {arr_name} {arr_name}_clone({arr_name} a) {{ {arr_name} out = ({arr_name}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; if (a.length == 0) return out; {elem_c}* nd = ({elem_c}*)malloc((size_t)a.length * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    for (int64_t i = 0; i < a.length; i++) {{ nd[i] = {clone_elem}; }} out.data = nd; out.length = a.length; out.cap = a.length; out.heap = true; return out; }}"
+            "static {arr_name} {arr_name}_clone({arr_name} a) {{ {arr_name} out = ({arr_name}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }}; if (a.length == 0) return out; {elem_c}* nd = ({elem_c}*)malloc((size_t)a.length * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    for (int64_t i = 0; i < a.length; i++) {{ nd[i] = {clone_elem}; }} out.data = nd; out.length = a.length; out.cap = a.length; out.heap = true; return out; }}"
         )
         .unwrap();
         writeln!(
@@ -122,7 +122,7 @@ impl CGenerator {
         .unwrap();
         writeln!(
             self.out,
-            "static inline void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} else {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} {unshift_assign} }}"
+            "static void {arr_name}_unshift({arr_name}* a, {elem_c} val) {{ if (!a->heap || a->length >= a->cap) {{ int64_t ncap = a->cap == 0 ? (a->length > 4 ? a->length * 2 : 8) : a->cap * 2; {elem_c}* nd = ({elem_c}*)malloc((size_t)ncap * sizeof({elem_c})); if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} if (a->length > 0 && a->data) {{ memcpy(nd + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} if (a->heap) {{ free(a->data); }} else {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} a->data = nd; a->cap = ncap; a->heap = true; }} else if (a->length > 0) {{ memmove(a->data + 1, a->data, (size_t)a->length * sizeof({elem_c})); }} {unshift_assign} }}"
         )
         .unwrap();
         if !opt_c.is_empty() {
@@ -216,7 +216,7 @@ impl CGenerator {
 
         writeln!(
             self.out,
-            "static inline void {map_name}_grow({map_name}* m, int64_t new_cap) {{ {map_name}_entry_t* ne = ({map_name}_entry_t*)calloc((size_t)new_cap, sizeof({map_name}_entry_t)); if (!ne) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} size_t nmask = (size_t)(new_cap - 1); for (int64_t i = 0; i < m->cap; i++) {{ if (m->entries[i].state == 1) {{ size_t idx = (size_t)m->entries[i].hash & nmask; while (ne[idx].state == 1) {{ idx = (idx + 1) & nmask; }} ne[idx] = m->entries[i]; }} }} if (!m->entries) {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} free(m->entries); m->entries = ne; m->cap = new_cap; }}"
+            "static void {map_name}_grow({map_name}* m, int64_t new_cap) {{ {map_name}_entry_t* ne = ({map_name}_entry_t*)calloc((size_t)new_cap, sizeof({map_name}_entry_t)); if (!ne) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }} size_t nmask = (size_t)(new_cap - 1); for (int64_t i = 0; i < m->cap; i++) {{ if (m->entries[i].state == 1) {{ size_t idx = (size_t)m->entries[i].hash & nmask; while (ne[idx].state == 1) {{ idx = (idx + 1) & nmask; }} ne[idx] = m->entries[i]; }} }} if (!m->entries) {{\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live++;\n#endif\n    }} free(m->entries); m->entries = ne; m->cap = new_cap; }}"
         )
         .unwrap();
         writeln!(

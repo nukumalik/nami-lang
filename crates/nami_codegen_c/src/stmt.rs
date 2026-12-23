@@ -281,6 +281,130 @@ impl CGenerator {
         let mut idx = 0;
         while idx < block.stmts.len() {
             let stmt = &block.stmts[idx];
+            // General 3-stage zero-alloc HOF fusion:
+            // `const a = src.filter(p => c); const b = a.map(q => e); let acc = init; for (const v of b) { acc = acc + v }`
+            if idx + 3 < block.stmts.len()
+                && let Stmt::VarDecl {
+                    mutable: false,
+                    pattern: BindingPattern::Ident(f_name),
+                    value: f_val,
+                    ..
+                } = stmt
+                && let Stmt::VarDecl {
+                    mutable: false,
+                    pattern: BindingPattern::Ident(m_name),
+                    value: m_val,
+                    ..
+                } = &block.stmts[idx + 1]
+                && let Stmt::VarDecl {
+                    mutable: true,
+                    pattern: BindingPattern::Ident(acc_name),
+                    value: acc_init,
+                    ..
+                } = &block.stmts[idx + 2]
+                && let Stmt::ForOf {
+                    binding: v_name,
+                    iterable,
+                    body: for_body,
+                    ..
+                } = &block.stmts[idx + 3]
+                && !stmt_list_refs_ident(&block.stmts[idx + 2..], f_name)
+                && !stmt_list_refs_ident(&block.stmts[idx + 4..], m_name)
+                && matches!(&iterable.kind, ExprKind::Ident(id) if id == m_name)
+                && for_body.stmts.len() == 1
+                && let Stmt::Assign {
+                    target, value: rhs, ..
+                } = &for_body.stmts[0]
+                && matches!(&target.kind, ExprKind::Ident(id) if id == acc_name)
+                && let ExprKind::Binary {
+                    left: bl,
+                    op: BinaryOp::Add,
+                    right: br,
+                } = &rhs.kind
+                && matches!(&bl.kind, ExprKind::Ident(id) if id == acc_name)
+                && matches!(&br.kind, ExprKind::Ident(id) if id == v_name)
+                && let ExprKind::Call {
+                    callee: fc,
+                    args: fa,
+                } = &f_val.kind
+                && let ExprKind::Member {
+                    object: src_obj,
+                    property: fp,
+                } = &fc.kind
+                && fp == "filter"
+                && matches!(src_obj.kind, ExprKind::Ident(_))
+                && fa.len() == 1
+                && let ExprKind::Arrow {
+                    param: f_param,
+                    body: f_cond,
+                } = &fa[0].kind
+                && let ExprKind::Call {
+                    callee: mc,
+                    args: ma,
+                } = &m_val.kind
+                && let ExprKind::Member {
+                    object: m_obj,
+                    property: mp,
+                } = &mc.kind
+                && mp == "map"
+                && ma.len() == 1
+                && matches!(&m_obj.kind, ExprKind::Ident(id) if id == f_name)
+                && let ExprKind::Arrow {
+                    param: m_param,
+                    body: m_body,
+                } = &ma[0].kind
+                && let Type::Array(elem_ty) = self.infer_expr(src_obj)
+                && !self.type_has_heap(&elem_ty)
+            {
+                let out_elem_ty =
+                    self.infer_expr_with_bindings(m_body, &[(m_param.clone(), (*elem_ty).clone())]);
+                let acc_ty = self.infer_expr(acc_init);
+                if matches!(acc_ty, Type::Int | Type::Float) && out_elem_ty == acc_ty {
+                    let src_c = self.emit_expr(src_obj)?;
+                    let init_c = self.emit_expr(acc_init)?;
+                    let acc_decl = format_var_decl(true, &acc_ty, acc_name)?;
+                    let idx_tmp = self.next_tmp("i");
+                    self.write_indent();
+                    writeln!(self.out, "{acc_decl} = {init_c};").unwrap();
+                    self.define(acc_name.clone(), acc_ty);
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "for (int64_t {idx_tmp} = 0; {idx_tmp} < {src_c}.length; {idx_tmp}++) {{"
+                    )
+                    .unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    let f_decl = format_var_decl(false, &elem_ty, f_param)?;
+                    self.write_indent();
+                    writeln!(self.out, "{f_decl} = {src_c}.data[{idx_tmp}];").unwrap();
+                    self.define(f_param.clone(), (*elem_ty).clone());
+                    let cond_c = self.emit_expr(f_cond)?;
+                    self.write_indent();
+                    writeln!(self.out, "if ({cond_c}) {{").unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    if m_param != f_param {
+                        let m_decl = format_var_decl(false, &elem_ty, m_param)?;
+                        self.write_indent();
+                        writeln!(self.out, "{m_decl} = {f_param};").unwrap();
+                    }
+                    self.define(m_param.clone(), (*elem_ty).clone());
+                    let body_c = self.emit_expr(m_body)?;
+                    self.write_indent();
+                    writeln!(self.out, "{acc_name} = ({acc_name} + ({body_c}));").unwrap();
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                    idx += 4;
+                    continue;
+                }
+            }
             // General HOF fusion: fuse adjacent `const a = src.filter(p => c); const b = a.map(q => e);`
             // when `a` is never referenced afterwards and element types are stack scalars.
             if idx + 1 < block.stmts.len()
