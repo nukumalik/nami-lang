@@ -1,0 +1,28 @@
+import { println } from "std/io"
+
+function main(): void {
+  let checksum = 0
+  for (let round = 0; round < 3; round = round + 1) {
+    let nums: int[] = []
+    for (let i = 0; i < 200000; i = i + 1) {
+      nums.push(i + round)
+    }
+    while (nums.length > 0) {
+      const v = nums.pop()
+      if (v != null) {
+        checksum = checksum + (v % 97)
+      }
+    }
+  }
+  let strs: string[] = []
+  for (let i = 0; i < 50000; i = i + 1) {
+    strs.push(`item_${i}`)
+  }
+  while (strs.length > 0) {
+    const s = strs.pop()
+    if (s != null) {
+      checksum = checksum + s.length
+    }
+  }
+  println(checksum)
+}

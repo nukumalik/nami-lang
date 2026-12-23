@@ -49,11 +49,23 @@ static inline Node* node_weak_load(Node* w) {
     return NULL;
 }
 
+static volatile Node* g_sink = NULL;
+
+static inline void black_box_node(Node* p) {
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : "+r"(p) : : "memory");
+#else
+    g_sink = p;
+#endif
+}
+
 int main(void) {
     int64_t checksum = 0;
     for (int64_t i = 0; i < 1000000; i++) {
         Node* parent = node_new(i, NULL);
         Node* child = node_new(i + 1, parent);
+        black_box_node(parent);
+        black_box_node(child);
         child->strong_rc++;
         parent->child = child;
         Node* p = node_weak_load(child->parent);

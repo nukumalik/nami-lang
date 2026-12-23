@@ -1,0 +1,29 @@
+import { println } from "std/io"
+
+function main(): void {
+  const n = 1000000
+  let isPrime: int[] = []
+  for (let i = 0; i <= n; i = i + 1) {
+    isPrime.push(1)
+  }
+  isPrime[0] = 0
+  isPrime[1] = 0
+  let p = 2
+  while (p * p <= n) {
+    if (isPrime[p] == 1) {
+      for (let m = p * p; m <= n; m = m + p) {
+        isPrime[m] = 0
+      }
+    }
+    p = p + 1
+  }
+  let count = 0
+  let last = 0
+  for (let i = 2; i <= n; i = i + 1) {
+    if (isPrime[i] == 1) {
+      count = count + 1
+      last = i
+    }
+  }
+  println(`${count} ${last}`)
+}

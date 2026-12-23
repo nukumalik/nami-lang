@@ -1,0 +1,53 @@
+import { println } from "std/io"
+
+ref type TreeNode = {
+  left?: TreeNode,
+  right?: TreeNode
+}
+
+function makeTree(depth: int): TreeNode {
+  if (depth == 0) {
+    return {}
+  }
+  return {
+    left: makeTree(depth - 1),
+    right: makeTree(depth - 1)
+  }
+}
+
+function checkTree(node: TreeNode): int {
+  const l = node.left
+  const r = node.right
+  if (l != null) {
+    if (r != null) {
+      return 1 + checkTree(l) + checkTree(r)
+    }
+  }
+  return 1
+}
+
+function main(): void {
+  const minDepth = 4
+  const maxDepth = 14
+  const stretchDepth = maxDepth + 1
+  const stretchTree = makeTree(stretchDepth)
+  let total = checkTree(stretchTree)
+  const longLived = makeTree(maxDepth)
+  let depth = minDepth
+  while (depth <= maxDepth) {
+    let shift = maxDepth - depth + minDepth
+    let iterations = 1
+    for (let s = 0; s < shift; s = s + 1) {
+      iterations = iterations * 2
+    }
+    let check = 0
+    for (let i = 0; i < iterations; i = i + 1) {
+      const t = makeTree(depth)
+      check = check + checkTree(t)
+    }
+    total = total + check
+    depth = depth + 2
+  }
+  total = total + checkTree(longLived)
+  println(total)
+}

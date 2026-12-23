@@ -1,0 +1,5 @@
+import { println } from "std/io"
+
+function main(): void {
+  println("hello")
+}

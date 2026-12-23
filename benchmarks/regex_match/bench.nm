@@ -1,0 +1,29 @@
+import { println } from "std/io"
+import { exit } from "std/os"
+import { regexFindAll, regexMatch } from "std/regex"
+
+function main(): void {
+  const pattern = "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"
+  const sample = "contact alice.smith@example.com or bob+dev@nami-lang.org, ignore bad@, ok: carol@sub.domain.io; end."
+  let totalMatches = 0
+  let totalLen = 0
+  for (let i = 0; i < 5000; i = i + 1) {
+    const [ok, err1] = regexMatch(pattern, sample)
+    if (err1 != null) {
+      println(err1.message)
+      exit(1)
+    }
+    if (ok) {
+      totalMatches = totalMatches + 1
+    }
+    const [found, err2] = regexFindAll(pattern, sample)
+    if (err2 != null) {
+      println(err2.message)
+      exit(1)
+    }
+    for (const m of found) {
+      totalLen = totalLen + m.length
+    }
+  }
+  println(`${totalMatches} ${totalLen}`)
+}

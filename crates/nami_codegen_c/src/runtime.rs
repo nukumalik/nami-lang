@@ -75,7 +75,7 @@ impl CGenerator {
         let clone_elem = self.retain_expr_for_type(elem_ty, "a.data[i]")?;
         writeln!(
             self.out,
-            "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if (i < 0 || i >= a.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }} return a.data[i]; }}"
+            "static inline {elem_c} {arr_name}_get({arr_name} a, int64_t i) {{ if ((uint64_t)i >= (uint64_t)a.length) nami_oob(); return a.data[i]; }}"
         )
         .unwrap();
         writeln!(

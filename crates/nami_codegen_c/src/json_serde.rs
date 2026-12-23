@@ -151,6 +151,18 @@ impl CGenerator {
         self.json_serde_prelude_emitted = true;
         let code = r#"
 /* ===== std/json direct serde helpers (decodeJSON<T> / encodeJSON) ===== */
+#ifndef NAMI_JSON_TAGS_DEFINED
+#define NAMI_JSON_TAGS_DEFINED
+enum {
+    NAMI_JSON_NULL = 0,
+    NAMI_JSON_BOOL = 1,
+    NAMI_JSON_INT = 2,
+    NAMI_JSON_FLOAT = 3,
+    NAMI_JSON_STRING = 4,
+    NAMI_JSON_ARRAY = 5,
+    NAMI_JSON_OBJECT = 6
+};
+#endif
 static void nami_js_sb_append(char** buf, size_t* len, size_t* cap, const char* data, size_t n) {
     if (*len + n + 1 > *cap) {
         size_t ncap = (*cap == 0) ? 128 : *cap;

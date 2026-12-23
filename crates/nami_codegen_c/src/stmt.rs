@@ -745,7 +745,7 @@ impl CGenerator {
                     self.write_indent();
                     writeln!(
                         self.out,
-                        "if ({tmp_idx} < 0 || {tmp_idx} >= {obj_c}.length) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }}"
+                        "if ((uint64_t){tmp_idx} >= (uint64_t){obj_c}.length) nami_oob();"
                     )
                     .unwrap();
                     self.write_indent();
@@ -864,6 +864,16 @@ impl CGenerator {
                             self.write_indent();
                             writeln!(self.out, "return {tmp};").unwrap();
                         }
+                    } else if self.owned_scopes.iter().any(|s| !s.is_empty())
+                        && !matches!(expected, Type::Void)
+                    {
+                        let tmp = self.next_tmp("ret");
+                        let ret_c = c_type_name(&expected)?;
+                        self.write_indent();
+                        writeln!(self.out, "const {ret_c} {tmp} = {val_c};").unwrap();
+                        self.emit_all_releases(None);
+                        self.write_indent();
+                        writeln!(self.out, "return {tmp};").unwrap();
                     } else {
                         self.emit_all_releases(None);
                         self.write_indent();

@@ -1,4 +1,6 @@
 pub const JSON_RUNTIME_C: &str = r#"
+#ifndef NAMI_JSON_TAGS_DEFINED
+#define NAMI_JSON_TAGS_DEFINED
 enum {
     NAMI_JSON_NULL = 0,
     NAMI_JSON_BOOL = 1,
@@ -8,6 +10,7 @@ enum {
     NAMI_JSON_ARRAY = 5,
     NAMI_JSON_OBJECT = 6
 };
+#endif
 
 static inline JsonValue JsonValue_alloc(int tag) {
     JsonValue box = (JsonValue)calloc(1, sizeof(nami_json_box_t));

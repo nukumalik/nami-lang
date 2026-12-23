@@ -523,7 +523,7 @@ impl CGenerator {
         writeln!(self.out, "#endif").unwrap();
         writeln!(
             self.out,
-            "#if defined(__GNUC__) || defined(__clang__)\nstatic __attribute__((cold, noinline, noreturn)) void nami_oom(void) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n#else\nstatic void nami_oom(void) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n#endif"
+            "#if defined(__GNUC__) || defined(__clang__)\nstatic __attribute__((cold, noinline, noreturn)) void nami_oom(void) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\nstatic __attribute__((cold, noinline, noreturn)) void nami_oob(void) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }}\n#else\nstatic void nami_oom(void) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\nstatic void nami_oob(void) {{ fprintf(stderr, \"panic: index out of bounds\\n\"); exit(1); }}\n#endif"
         )
         .unwrap();
         writeln!(
