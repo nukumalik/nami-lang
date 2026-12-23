@@ -306,7 +306,9 @@ static inline const char* nami_http_reason(int64_t status) {
         case 413: return "Payload Too Large";
         case 431: return "Request Header Fields Too Large";
         case 500: return "Internal Server Error";
-        default: return "OK";
+        case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable";
+        default: return "Unknown";
     }
 }
 

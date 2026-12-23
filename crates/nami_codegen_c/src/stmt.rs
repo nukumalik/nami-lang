@@ -18,13 +18,24 @@ impl CGenerator {
         let ExprKind::Arrow { param, body } = &args[0].kind else {
             return Ok(None);
         };
-        let Type::Array(elem_ty) = self.infer_expr(object) else {
+        let obj_ty = self.infer_expr(object);
+        let Type::Array(elem_ty) = obj_ty.clone() else {
             return Ok(None);
         };
-        let obj_c = self.emit_expr(object)?;
+        let raw_obj_c = self.emit_expr(object)?;
+        let (obj_c, owned_obj_tmp): (String, Option<(String, String)>) =
+            if !is_borrowed_expr(object) && !matches!(object.kind, ExprKind::Ident(_)) {
+                let src_arr_c = c_type_name(&obj_ty)?;
+                let tmp = self.next_tmp("hof_src");
+                self.write_indent();
+                writeln!(self.out, "{src_arr_c} {tmp} = {raw_obj_c};").unwrap();
+                (tmp.clone(), Some((src_arr_c, tmp)))
+            } else {
+                (raw_obj_c, None)
+            };
         let idx_tmp = self.next_tmp("i");
 
-        match property.as_str() {
+        let res = match property.as_str() {
             "map" => {
                 let out_elem_ty =
                     self.infer_expr_with_bindings(body, &[(param.clone(), (*elem_ty).clone())]);
@@ -156,7 +167,12 @@ impl CGenerator {
                 Ok(Some(opt_ty))
             }
             _ => Ok(None),
+        };
+        if let Some((src_arr_c, tmp)) = owned_obj_tmp {
+            self.write_indent();
+            writeln!(self.out, "{src_arr_c}_free(&{tmp});").unwrap();
         }
+        res
     }
 
     pub(super) fn format_fn_signature(&self, func: &FunctionDecl) -> Result<String, CodegenError> {
@@ -281,17 +297,36 @@ impl CGenerator {
                     ..
                 } = &block.stmts[idx + 1]
                 && !stmt_list_refs_ident(&block.stmts[idx + 2..], f_name)
-                && let ExprKind::Call { callee: fc, args: fa } = &f_val.kind
-                && let ExprKind::Member { object: src_obj, property: fp } = &fc.kind
+                && let ExprKind::Call {
+                    callee: fc,
+                    args: fa,
+                } = &f_val.kind
+                && let ExprKind::Member {
+                    object: src_obj,
+                    property: fp,
+                } = &fc.kind
                 && fp == "filter"
+                && matches!(src_obj.kind, ExprKind::Ident(_))
                 && fa.len() == 1
-                && let ExprKind::Arrow { param: f_param, body: f_cond } = &fa[0].kind
-                && let ExprKind::Call { callee: mc, args: ma } = &m_val.kind
-                && let ExprKind::Member { object: m_obj, property: mp } = &mc.kind
+                && let ExprKind::Arrow {
+                    param: f_param,
+                    body: f_cond,
+                } = &fa[0].kind
+                && let ExprKind::Call {
+                    callee: mc,
+                    args: ma,
+                } = &m_val.kind
+                && let ExprKind::Member {
+                    object: m_obj,
+                    property: mp,
+                } = &mc.kind
                 && mp == "map"
                 && ma.len() == 1
                 && matches!(&m_obj.kind, ExprKind::Ident(id) if id == f_name)
-                && let ExprKind::Arrow { param: m_param, body: m_body } = &ma[0].kind
+                && let ExprKind::Arrow {
+                    param: m_param,
+                    body: m_body,
+                } = &ma[0].kind
                 && let Type::Array(elem_ty) = self.infer_expr(src_obj)
                 && !self.type_has_heap(&elem_ty)
             {
@@ -301,7 +336,8 @@ impl CGenerator {
                     let src_c = self.emit_expr(src_obj)?;
                     let out_arr_ty = Type::Array(Box::new(out_elem_ty.clone()));
                     let arr_c = c_type_name(&out_arr_ty)?;
-                    self.extra_array_defs.push((arr_c.clone(), out_elem_ty.clone()));
+                    self.extra_array_defs
+                        .push((arr_c.clone(), out_elem_ty.clone()));
                     let idx_tmp = self.next_tmp("i");
                     self.write_indent();
                     writeln!(
@@ -1076,11 +1112,7 @@ impl CGenerator {
                     && let ExprKind::Ident(name) = &callee.kind
                     && matches!(name.as_str(), "println" | "print" | "eprintln" | "eprint")
                     && (name == "println"
-                        || self
-                            .imported_std
-                            .get(name)
-                            .map(String::as_str)
-                            == Some("std/io"))
+                        || self.imported_std.get(name).map(String::as_str) == Some("std/io"))
                 {
                     if args.len() != 1 {
                         return Err(CodegenError {
@@ -1203,9 +1235,12 @@ impl CGenerator {
             if arms.len() == 1 && matches!(arms[0].pattern, SwitchPattern::Default) {
                 emit_arm_body(self, &arms[0].body, false)?;
             } else if matches!(subj_ty, Type::Int | Type::I32 | Type::U8 | Type::Bool)
-                && arms
-                    .iter()
-                    .all(|a| matches!(a.pattern, SwitchPattern::Int(_) | SwitchPattern::Bool(_) | SwitchPattern::Default))
+                && arms.iter().all(|a| {
+                    matches!(
+                        a.pattern,
+                        SwitchPattern::Int(_) | SwitchPattern::Bool(_) | SwitchPattern::Default
+                    )
+                })
             {
                 self.write_indent();
                 writeln!(self.out, "switch ((int64_t){tmp_subj}) {{").unwrap();

@@ -1367,7 +1367,11 @@ function main(): void {
     assert!(stderr.contains("ARC_LIVE=0"), "leak detected: {stderr}");
 }
 
-fn run_with_arc_debug_stdin(test_name: &str, src: &str, stdin_bytes: &[u8]) -> (String, String, bool) {
+fn run_with_arc_debug_stdin(
+    test_name: &str,
+    src: &str,
+    stdin_bytes: &[u8],
+) -> (String, String, bool) {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let program = parse(src).unwrap();
@@ -1473,9 +1477,18 @@ function main(): void {
     let program = parse(src).unwrap();
     check(&program).unwrap();
     let c = emit_c(&program).unwrap();
-    assert!(c.contains("nami_fn_join("), "expected user nami_fn_join:\n{c}");
-    assert!(c.contains("nami_fn_clamp("), "expected user nami_fn_clamp:\n{c}");
-    assert!(c.contains("nami_fn_abs("), "expected user nami_fn_abs:\n{c}");
+    assert!(
+        c.contains("nami_fn_join("),
+        "expected user nami_fn_join:\n{c}"
+    );
+    assert!(
+        c.contains("nami_fn_clamp("),
+        "expected user nami_fn_clamp:\n{c}"
+    );
+    assert!(
+        c.contains("nami_fn_abs("),
+        "expected user nami_fn_abs:\n{c}"
+    );
 }
 
 #[test]
@@ -1627,7 +1640,14 @@ function main(): void {
     let bin_path = tmp.join(format!("nami_std_math_{stamp}"));
     std::fs::write(&c_path, &c).unwrap();
     let status = std::process::Command::new("cc")
-        .args(["-O1", "-g", "-std=c11", "-DNAMI_ARC_DEBUG", "-fsanitize=undefined", "-o"])
+        .args([
+            "-O1",
+            "-g",
+            "-std=c11",
+            "-DNAMI_ARC_DEBUG",
+            "-fsanitize=undefined",
+            "-o",
+        ])
         .arg(&bin_path)
         .arg(&c_path)
         .arg("-lm")
@@ -1637,7 +1657,11 @@ function main(): void {
     let out = std::process::Command::new(&bin_path).output().unwrap();
     let _ = std::fs::remove_file(&c_path);
     let _ = std::fs::remove_file(&bin_path);
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
@@ -1748,7 +1772,10 @@ function main(): void {{
         if TcpStream::connect(&addr).is_ok() {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "server did not start");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "server did not start"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -1781,8 +1808,12 @@ function main(): void {{
     assert!(r3.starts_with("HTTP/1.1 400 Bad Request\r\n"), "r3={r3}");
 
     // 4. Oversized Content-Length (>10 MiB) -> 413 (C3)
-    let r4 = send_raw(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10485761\r\n\r\n");
-    assert!(r4.starts_with("HTTP/1.1 413 Payload Too Large\r\n"), "r4={r4}");
+    let r4 =
+        send_raw(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10485761\r\n\r\n");
+    assert!(
+        r4.starts_with("HTTP/1.1 413 Payload Too Large\r\n"),
+        "r4={r4}"
+    );
 
     // 5. Response header with CRLF is dropped (H3)
     let r5 = send_raw(b"GET /crlf HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -1793,4 +1824,51 @@ function main(): void {{
     drop(_guard);
     let _ = std::fs::remove_file(&c_path);
     let _ = std::fs::remove_file(&bin_path);
+}
+
+#[test]
+fn string_eq_releases_temporaries_zero_leaks() {
+    let src = r#"
+import { println } from "std/io"
+function main(): void {
+  const s = "  ok  "
+  println(s.trim() == "ok")
+  println(("a" + "b") != "cd")
+  println(("x" + "y") == ("x" + "y"))
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("str_eq_tmp", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "true\ntrue\ntrue");
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
+}
+
+#[test]
+fn filter_map_fusion_guards_reused_and_call_expr() {
+    let src = r#"
+import { println } from "std/io"
+function makeNums(): int[] {
+  let res: int[] = []
+  res.push(1)
+  res.push(2)
+  res.push(3)
+  res.push(4)
+  return res
+}
+function main(): void {
+  const a: int[] = [1, 2, 3, 4]
+  const evens = a.filter(x => x % 2 == 0)
+  const doubled = evens.map(x => x * 2)
+  println(evens.length)
+  println(doubled[0])
+  const f = makeNums().filter(x => x > 1)
+  const m = f.map(x => x + 10)
+  println(m.length)
+  println(m[0])
+}
+"#;
+    let (stdout, stderr, ok) = run_with_arc_debug("hof_fusion_guard", src);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "2\n4\n3\n12");
+    assert_eq!(stderr, "ARC_LIVE=0", "leak: {stderr}");
 }

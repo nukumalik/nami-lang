@@ -402,7 +402,10 @@ impl TypeChecker {
 
     fn register_std_import(&mut self, imp: &nami_parser::ast::ImportDecl) {
         let Some(module) = stdlib::resolve_std_module(&imp.path) else {
-            self.error(format!("unknown standard library module `{}`", imp.path), imp.span);
+            self.error(
+                format!("unknown standard library module `{}`", imp.path),
+                imp.span,
+            );
             return;
         };
         for name in &imp.names {
@@ -421,10 +424,7 @@ impl TypeChecker {
                     continue;
                 }
                 if self.functions.contains_key(name) {
-                    self.error(
-                        format!("duplicate function declaration `{name}`"),
-                        imp.span,
-                    );
+                    self.error(format!("duplicate function declaration `{name}`"), imp.span);
                     continue;
                 }
                 self.functions.insert(name.clone(), sig.clone());

@@ -683,12 +683,11 @@ pub fn resolve_std_module(path: &str) -> Option<StdModule> {
 
 pub fn find_std_module_for_symbol(symbol: &str) -> Option<&'static str> {
     for &path in ALL_STD_MODULES {
-        if let Some(m) = resolve_std_module(path) {
-            if m.functions.iter().any(|(n, _)| *n == symbol)
-                || m.types.iter().any(|t| t.name == symbol)
-            {
-                return Some(path);
-            }
+        if let Some(m) = resolve_std_module(path)
+            && (m.functions.iter().any(|(n, _)| *n == symbol)
+                || m.types.iter().any(|t| t.name == symbol))
+        {
+            return Some(path);
         }
     }
     None

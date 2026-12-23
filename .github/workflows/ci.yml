@@ -23,6 +23,10 @@ jobs:
         run: |
           for f in examples/*.nm; do
             echo "=== $f ==="
+            if [ "$(basename "$f")" = "http_server.nm" ]; then
+              cargo run -q -p nami_cli -- check "$f"
+              continue
+            fi
             cargo run -q -p nami_cli -- run "$f"
           done
       - name: ARC leak & ASan/UBSan check on examples
@@ -34,6 +38,10 @@ jobs:
             tmp_bin=$(mktemp /tmp/nami_ci_XXXXXX)
             cargo run -q -p nami_cli -- emit-c "$f" > "$tmp_c"
             cc -O1 -g -std=c11 -DNAMI_ARC_DEBUG -fsanitize=address,undefined -fno-omit-frame-pointer "$tmp_c" -o "$tmp_bin" -lm -lpthread
+            if [ "$(basename "$f")" = "http_server.nm" ]; then
+              rm -f "$tmp_c" "$tmp_bin"
+              continue
+            fi
             err_out=$(mktemp /tmp/nami_ci_err_XXXXXX)
             "$tmp_bin" > /dev/null 2> "$err_out"
             cat "$err_out"

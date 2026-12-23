@@ -539,7 +539,11 @@ impl CGenerator {
     }
 
     pub(super) fn emit_io_extra_runtime(&mut self) {
-        writeln!(self.out, "static inline nami_opt_string_t readLine(void) {{").unwrap();
+        writeln!(
+            self.out,
+            "static inline nami_opt_string_t readLine(void) {{"
+        )
+        .unwrap();
         writeln!(self.out, "    size_t cap = 128;").unwrap();
         writeln!(self.out, "    size_t len = 0;").unwrap();
         writeln!(self.out, "    char* buf = (char*)malloc(cap);").unwrap();
@@ -549,7 +553,11 @@ impl CGenerator {
         writeln!(self.out, "        if (c == '\\n') break;").unwrap();
         writeln!(self.out, "        if (len + 1 >= cap) {{").unwrap();
         writeln!(self.out, "            size_t ncap = cap * 2;").unwrap();
-        writeln!(self.out, "            char* nbuf = (char*)realloc(buf, ncap);").unwrap();
+        writeln!(
+            self.out,
+            "            char* nbuf = (char*)realloc(buf, ncap);"
+        )
+        .unwrap();
         writeln!(self.out, "            if (!nbuf) {{ free(buf); return (nami_opt_string_t){{ .has_value = false, .value = nami_str_lit(\"\") }}; }}").unwrap();
         writeln!(self.out, "            buf = nbuf; cap = ncap;").unwrap();
         writeln!(self.out, "        }}").unwrap();
@@ -559,10 +567,22 @@ impl CGenerator {
         writeln!(self.out, "    if (c == EOF && len == 0) {{ free(buf); return (nami_opt_string_t){{ .has_value = false, .value = nami_str_lit(\"\") }}; }}").unwrap();
         writeln!(self.out, "    if (len > 0 && buf[len - 1] == '\\r') len--;").unwrap();
         writeln!(self.out, "    char* out_buf = NULL;").unwrap();
-        writeln!(self.out, "    nami_str_t res = nami_str_alloc(len + 1, &out_buf);").unwrap();
-        writeln!(self.out, "    if (out_buf) {{ if (len > 0) memcpy(out_buf, buf, len); out_buf[len] = '\\0'; }}").unwrap();
+        writeln!(
+            self.out,
+            "    nami_str_t res = nami_str_alloc(len + 1, &out_buf);"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "    if (out_buf) {{ if (len > 0) memcpy(out_buf, buf, len); out_buf[len] = '\\0'; }}"
+        )
+        .unwrap();
         writeln!(self.out, "    free(buf);").unwrap();
-        writeln!(self.out, "    return (nami_opt_string_t){{ .has_value = true, .value = res }};").unwrap();
+        writeln!(
+            self.out,
+            "    return (nami_opt_string_t){{ .has_value = true, .value = res }};"
+        )
+        .unwrap();
         writeln!(self.out, "}}").unwrap();
         writeln!(self.out, "static inline nami_str_t readAllStdin(void) {{").unwrap();
         writeln!(self.out, "    size_t cap = 4096;").unwrap();
@@ -572,18 +592,42 @@ impl CGenerator {
         writeln!(self.out, "    for (;;) {{").unwrap();
         writeln!(self.out, "        if (cap - len < 1024) {{").unwrap();
         writeln!(self.out, "            size_t ncap = cap * 2;").unwrap();
-        writeln!(self.out, "            char* nbuf = (char*)realloc(buf, ncap);").unwrap();
-        writeln!(self.out, "            if (!nbuf) {{ free(buf); return nami_str_lit(\"\"); }}").unwrap();
+        writeln!(
+            self.out,
+            "            char* nbuf = (char*)realloc(buf, ncap);"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "            if (!nbuf) {{ free(buf); return nami_str_lit(\"\"); }}"
+        )
+        .unwrap();
         writeln!(self.out, "            buf = nbuf; cap = ncap;").unwrap();
         writeln!(self.out, "        }}").unwrap();
-        writeln!(self.out, "        size_t n = fread(buf + len, 1, cap - len - 1, stdin);").unwrap();
+        writeln!(
+            self.out,
+            "        size_t n = fread(buf + len, 1, cap - len - 1, stdin);"
+        )
+        .unwrap();
         writeln!(self.out, "        len += n;").unwrap();
         writeln!(self.out, "        if (n == 0) break;").unwrap();
         writeln!(self.out, "    }}").unwrap();
-        writeln!(self.out, "    if (ferror(stdin)) {{ free(buf); return nami_str_lit(\"\"); }}").unwrap();
+        writeln!(
+            self.out,
+            "    if (ferror(stdin)) {{ free(buf); return nami_str_lit(\"\"); }}"
+        )
+        .unwrap();
         writeln!(self.out, "    char* out_buf = NULL;").unwrap();
-        writeln!(self.out, "    nami_str_t res = nami_str_alloc(len + 1, &out_buf);").unwrap();
-        writeln!(self.out, "    if (out_buf) {{ if (len > 0) memcpy(out_buf, buf, len); out_buf[len] = '\\0'; }}").unwrap();
+        writeln!(
+            self.out,
+            "    nami_str_t res = nami_str_alloc(len + 1, &out_buf);"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "    if (out_buf) {{ if (len > 0) memcpy(out_buf, buf, len); out_buf[len] = '\\0'; }}"
+        )
+        .unwrap();
         writeln!(self.out, "    free(buf);").unwrap();
         writeln!(self.out, "    return res;").unwrap();
         writeln!(self.out, "}}").unwrap();

@@ -899,8 +899,14 @@ impl CGenerator {
                     if lt == Type::String && rt == Type::String {
                         let lc = self.emit_expr(left)?;
                         let rc = self.emit_expr(right)?;
-                        let op_str = if matches!(op, BinaryOp::Eq) { "==" } else { "!=" };
-                        return Ok(format!("(strcmp(({lc}).ptr, ({rc}).ptr) {op_str} 0)"));
+                        let drop_a = !is_borrowed_expr(left) && !matches!(left.kind, ExprKind::String(_));
+                        let drop_b = !is_borrowed_expr(right) && !matches!(right.kind, ExprKind::String(_));
+                        let call = format!("nami_str_eq({lc}, {rc}, {drop_a}, {drop_b})");
+                        return Ok(if matches!(op, BinaryOp::Eq) {
+                            call
+                        } else {
+                            format!("(!{call})")
+                        });
                     }
                 }
 
@@ -1361,9 +1367,7 @@ impl CGenerator {
                 } else {
                     format!("({opt_c}){{ .has_value = false }}")
                 };
-                if already_nullable {
-                    Ok(format!("({cond} ? {access} : {none_val})"))
-                } else if opt_is_niche {
+                if already_nullable || opt_is_niche {
                     Ok(format!("({cond} ? {access} : {none_val})"))
                 } else {
                     Ok(format!(
@@ -1477,7 +1481,7 @@ impl CGenerator {
                     if obj_ty == Type::String {
                         match property.as_str() {
                             "trim" | "toUpper" | "toLower" | "replace" | "slice" => {
-                                return Type::String
+                                return Type::String;
                             }
                             "includes" | "startsWith" | "endsWith" => return Type::Bool,
                             "split" | "chars" => return Type::Array(Box::new(Type::String)),

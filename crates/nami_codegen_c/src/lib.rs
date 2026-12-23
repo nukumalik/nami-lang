@@ -11,9 +11,9 @@ mod http_runtime;
 mod json_runtime;
 mod runtime;
 mod stmt;
-mod time_runtime;
 #[cfg(test)]
 mod tests;
+mod time_runtime;
 
 use builtin_scan::collect_used_builtins;
 use helpers::*;
@@ -449,21 +449,24 @@ impl CGenerator {
         let used = collect_used_builtins(program);
         self.imported_std = used.imported_std.clone();
         for (sym, mod_path) in &self.imported_std {
-            if let Some(m) = nami_types::stdlib::resolve_std_module(mod_path) {
-                if let Some((_, sig)) = m.functions.iter().find(|(n, _)| *n == sym.as_str()) {
-                    self.fn_returns.insert(sym.clone(), sig.return_type.clone());
-                    self.fn_params.insert(sym.clone(), sig.params.clone());
-                    if matches!(
-                        sym.as_str(),
-                        "serve" | "serveOn" | "textResponse" | "jsonResponse" | "statusResponse"
-                    ) {
-                        for td in &m.types {
-                            if !self.structs.contains_key(td.name) {
-                                self.structs.insert(
-                                    td.name.to_string(),
-                                    td.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect(),
-                                );
-                            }
+            if let Some(m) = nami_types::stdlib::resolve_std_module(mod_path)
+                && let Some((_, sig)) = m.functions.iter().find(|(n, _)| *n == sym.as_str())
+            {
+                self.fn_returns.insert(sym.clone(), sig.return_type.clone());
+                self.fn_params.insert(sym.clone(), sig.params.clone());
+                if matches!(
+                    sym.as_str(),
+                    "serve" | "serveOn" | "textResponse" | "jsonResponse" | "statusResponse"
+                ) {
+                    for td in &m.types {
+                        if !self.structs.contains_key(td.name) {
+                            self.structs.insert(
+                                td.name.to_string(),
+                                td.fields
+                                    .iter()
+                                    .map(|f| (f.name.clone(), f.ty.clone()))
+                                    .collect(),
+                            );
                         }
                     }
                 }
@@ -531,6 +534,11 @@ impl CGenerator {
         writeln!(
             self.out,
             "static inline nami_str_t nami_str_concat(nami_str_t a, nami_str_t b, bool drop_a, bool drop_b) {{ size_t la = strlen(a.ptr); size_t lb = strlen(b.ptr); char* buf = NULL; nami_str_t res = nami_str_alloc(la + lb + 1, &buf); if (!buf) {{ if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b); return res; }} memcpy(buf, a.ptr, la); memcpy(buf + la, b.ptr, lb); buf[la + lb] = '\\0'; if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b); return res; }}"
+        )
+        .unwrap();
+        writeln!(
+            self.out,
+            "static inline bool nami_str_eq(nami_str_t a, nami_str_t b, bool drop_a, bool drop_b) {{ bool eq = strcmp(a.ptr, b.ptr) == 0; if (drop_a) nami_str_release(a); if (drop_b) nami_str_release(b); return eq; }}"
         )
         .unwrap();
         writeln!(
@@ -735,28 +743,27 @@ impl CGenerator {
         let uses_http_server = used.http_server;
         if uses_http_server {
             for sname in ["HttpRequest", "HttpResponse"] {
-                if !struct_order.iter().any(|s| s == sname) {
-                    if let Some(m) = nami_types::stdlib::resolve_std_module("std/http") {
-                        if let Some(td) = m.types.iter().find(|t| t.name == sname) {
-                            let fields: Vec<(String, Type)> = td
-                                .fields
-                                .iter()
-                                .map(|f| (f.name.clone(), f.ty.clone()))
-                                .collect();
-                            for (_, fty) in &fields {
-                                register_composite_type(
-                                    fty,
-                                    &mut array_types,
-                                    &mut array_defs,
-                                    &mut map_types,
-                                    &mut map_defs,
-                                    &mut opt_struct_types,
-                                )?;
-                            }
-                            struct_order.push(sname.to_string());
-                            self.structs.insert(sname.to_string(), fields);
-                        }
+                if !struct_order.iter().any(|s| s == sname)
+                    && let Some(m) = nami_types::stdlib::resolve_std_module("std/http")
+                    && let Some(td) = m.types.iter().find(|t| t.name == sname)
+                {
+                    let fields: Vec<(String, Type)> = td
+                        .fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect();
+                    for (_, fty) in &fields {
+                        register_composite_type(
+                            fty,
+                            &mut array_types,
+                            &mut array_defs,
+                            &mut map_types,
+                            &mut map_defs,
+                            &mut opt_struct_types,
+                        )?;
                     }
+                    struct_order.push(sname.to_string());
+                    self.structs.insert(sname.to_string(), fields);
                 }
             }
             let h_ty = Type::Fn(
@@ -1349,16 +1356,8 @@ impl CGenerator {
             "    if (!buf) {{ va_end(args_copy); return res; }}"
         )
         .unwrap();
-        writeln!(
-            self.out,
-            "    if ((size_t)len < sizeof(sbuf)) {{"
-        )
-        .unwrap();
-        writeln!(
-            self.out,
-            "        memcpy(buf, sbuf, (size_t)len + 1);"
-        )
-        .unwrap();
+        writeln!(self.out, "    if ((size_t)len < sizeof(sbuf)) {{").unwrap();
+        writeln!(self.out, "        memcpy(buf, sbuf, (size_t)len + 1);").unwrap();
         writeln!(self.out, "    }} else {{").unwrap();
         writeln!(
             self.out,

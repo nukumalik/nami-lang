@@ -1104,7 +1104,11 @@ function main(): void {
 
 #[test]
 fn rejects_unknown_symbol_from_std_module() {
-    let errs = check_src("import { nonexistent } from \"std/os\"\nfunction main(): void {}").unwrap_err();
+    let errs =
+        check_src("import { nonexistent } from \"std/os\"\nfunction main(): void {}").unwrap_err();
     let msg = &errs[0].message;
-    assert!(msg.contains("std/os") && msg.contains("nonexistent"), "got: {msg}");
+    assert!(
+        msg.contains("std/os") && msg.contains("nonexistent"),
+        "got: {msg}"
+    );
 }

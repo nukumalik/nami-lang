@@ -173,3 +173,34 @@ fn fmt_round_trips_format_specifiers_and_switch_default() {
         String::from_utf8_lossy(&check_out.stderr)
     );
 }
+
+#[test]
+fn allows_duplicate_std_imports_across_multiple_files() {
+    let dir = std::env::temp_dir().join(format!("nami_dup_std_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("helper.nm");
+    let main_nm = dir.join("main.nm");
+    std::fs::write(
+        &helper,
+        "import { println } from \"std/io\"\nexport function greet(name: string): void { println(`hi ${name}`) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &main_nm,
+        "import { println } from \"std/io\"\nimport { greet } from \"./helper\"\nfunction main(): void { greet(\"nami\"); println(\"done\") }\n",
+    )
+    .unwrap();
+    let run_out = Command::new(nami_bin())
+        .arg("run")
+        .arg(&main_nm)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "hi nami\ndone\n");
+}

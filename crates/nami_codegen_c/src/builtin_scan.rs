@@ -164,18 +164,28 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
                 ExprKind::Ident(name) => {
                     if let Some(origin) = used.imported_std.get(name).cloned() {
                         match (origin.as_str(), name.as_str()) {
-                            ("std/io", "print" | "eprint" | "eprintln" | "readLine" | "readAllStdin") => {
+                            (
+                                "std/io",
+                                "print" | "eprint" | "eprintln" | "readLine" | "readAllStdin",
+                            ) => {
                                 used.io_extra = true;
                             }
                             ("std/fs", "readFile") => used.read_file = true,
                             ("std/fs", "writeFile") => used.write_file = true,
                             ("std/fs", "fileExists") => used.file_exists = true,
                             ("std/fs", "removeFile") => used.remove_file = true,
-                            ("std/fs", "appendFile" | "mkdir" | "readDir" | "rename" | "isDir" | "isFile") => {
+                            (
+                                "std/fs",
+                                "appendFile" | "mkdir" | "readDir" | "rename" | "isDir" | "isFile",
+                            ) => {
                                 used.fs_extra = true;
                             }
                             ("std/fs", "readFileAsync") => used.uses_async = true,
-                            ("std/path", "join" | "dirname" | "basename" | "extname" | "normalize" | "isAbsolute") => {
+                            (
+                                "std/path",
+                                "join" | "dirname" | "basename" | "extname" | "normalize"
+                                | "isAbsolute",
+                            ) => {
                                 used.path = true;
                             }
                             ("std/os", "args") => used.args = true,
@@ -184,12 +194,20 @@ fn scan_expr(expr: &Expr, used: &mut UsedBuiltins) {
                             ("std/strings", "fromCodePoint") => used.strings_utf8 = true,
                             ("std/math", _) => used.math = true,
                             ("std/time", "sleepAsync") => used.uses_async = true,
-                            ("std/time", "nowMs" | "nowSec" | "monotonicMs" | "sleepMs" | "formatISO" | "formatTime") => {
+                            (
+                                "std/time",
+                                "nowMs" | "nowSec" | "monotonicMs" | "sleepMs" | "formatISO"
+                                | "formatTime",
+                            ) => {
                                 used.time = true;
                             }
                             ("std/json", "parseJSON" | "toJSON") => used.json = true,
                             ("std/http", "httpGet" | "httpPost") => used.http = true,
-                            ("std/http", "serve" | "serveOn" | "textResponse" | "jsonResponse" | "statusResponse") => {
+                            (
+                                "std/http",
+                                "serve" | "serveOn" | "textResponse" | "jsonResponse"
+                                | "statusResponse",
+                            ) => {
                                 used.http_server = true;
                             }
                             _ => {}
