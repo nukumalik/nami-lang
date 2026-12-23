@@ -29,9 +29,10 @@ All benchmark source files and the automated runner are located in [`benchmarks/
 - **Beats C (GCC `-O2`) on 7/9 benchmarks** (`fib`, `sum_loop`, `strings`, `map`, `array_hof`, `json`, `switch_dispatch`; excluding `ref_weak` where GCC elides non-escaping `malloc`/`free`, and `format_spec` at 1.04×).
 - **`strings` (ARC, #1 fastest):** **10.62 ms** (down from 17.89 ms) — **2.42× faster than Rust**, **3.15× faster than C `-O2`**, **3.20× faster than Node.js**, and **5.00× faster than Python 3**.
 - **`json` (#1 fastest):** **35.24 ms** (down from 40.28 ms) — beats **C `-O2`** (36.88 ms), **Rust `serde_json`** (38.49 ms), **Node.js** (**3.36× faster**), and **Python 3** (**7.74× faster**).
-- **`map` (cached hash, #1 fastest):** **83.81 ms** — beats **Rust** (98.49 ms), **C `-O2`** (109.71 ms), **Node.js** (**2.01× faster**), and **Python 3** (**2.69× faster**).
+- **`map` (cached hash, 0.80 load factor, #1 fastest):** **57.37 ms / 17.0 MB RSS** (down from 74.64 ms / 31.7 MB RSS) — beats **C `-O2`** (86.39 ms), **Rust** (129.60 ms / 18.6 MB RSS), **Node.js** (**2.26× faster**), and **Python 3** (**2.44× faster**).
+- **`array_hof` (`filter`+`map` fusion):** **3.07 ms / 7.8 MB RSS** (down from 3.49 ms / 9.7 MB RSS) — beats **C `-O2`** (3.59 ms, **1.17× faster**), **Node.js** (**15.62× faster**), and **Python 3** (**27.15× faster**).
 - **`format_spec` (single-pass 256B stack buffer):** **15.02 ms** (down from 30.04 ms / 71.05 ms, **2.00× faster** than 2-pass) — within **1.04× of C `-O2`** (14.38 ms) and **1.06× of Rust** (14.15 ms), **3.02× faster than Node.js** with **32× less RAM** (1.9 MB vs 61.0 MB).
-- **`switch_dispatch`:** **1.70 ms** — beats **C `-O2`** (1.74 ms), **18.19× faster than Node.js**, **138.70× faster than Python 3**.
+- **`switch_dispatch` (native C `switch`):** **1.60 ms** — beats **C `-O2`** (1.65 ms), **19.13× faster than Node.js**, **138.50× faster than Python 3**.
 - **`ref_weak` (niche `ref type` `T?`):** **12.06 ms** (down from 17.45 ms, **1.45× faster**) — **1.92× faster than Rust**, **34.89× faster than Python 3**, and **54.61× faster than Node.js** (with **148× less RAM**).
 - **Binary size:** **15.6–36.8 KB** across all 9 suites.
 
@@ -93,11 +94,11 @@ Inserts 200,000 string keys (`k0`..`k199999`), looks up all 200,000 keys (summin
 
 | Language      |  Median Time |  Min Time | Compile Time | Binary Size |  Peak RSS |      vs Nami |
 | ------------- | -----------: | --------: | -----------: | ----------: | --------: | -----------: |
-| Rust (`-O`)   |     63.64 ms |  62.93 ms |     201.0 ms |  4,414.4 KB | 18,588 KB | 1.17× faster |
-| **Nami v0.3** | **74.64 ms** |  71.83 ms |     166.2 ms |     20.1 KB | 31,712 KB |        1.00× |
-| C (GCC -O2)   |     81.91 ms |  78.17 ms |      94.1 ms |     16.0 KB | 25,792 KB | 1.10× slower |
-| Node.js       |    128.51 ms | 123.48 ms |            — |           — | 89,028 KB | 1.72× slower |
-| Python 3      |    133.06 ms | 129.58 ms |            — |           — | 34,656 KB | 1.78× slower |
+| **Nami v0.3** | **57.37 ms** |  55.98 ms |     151.4 ms |     20.1 KB | 17,024 KB |        1.00× |
+| C (GCC -O2)   |     86.39 ms |  82.11 ms |      95.6 ms |     16.0 KB | 25,732 KB | 1.51× slower |
+| Rust (`-O`)   |    129.60 ms | 102.52 ms |     223.1 ms |  4,414.4 KB | 18,624 KB | 2.26× slower |
+| Node.js       |    129.69 ms | 127.32 ms |            — |           — | 89,284 KB | 2.26× slower |
+| Python 3      |    139.81 ms | 139.13 ms |            — |           — | 34,764 KB | 2.44× slower |
 
 ### 6. Array + HOF (`filter`/`map`/`sum`) — 500K elements
 
@@ -105,11 +106,11 @@ Expected output: `187499500000`.
 
 | Language      | Median Time | Min Time | Compile Time | Binary Size |  Peak RSS |       vs Nami |
 | ------------- | ----------: | -------: | -----------: | ----------: | --------: | ------------: |
-| Rust (`-O`)   |     2.23 ms |  2.08 ms |     115.0 ms |  4,389.0 KB |  6,152 KB |  1.56× faster |
-| **Nami v0.3** | **3.49 ms** |  3.23 ms |      95.9 ms |     16.0 KB |  9,708 KB |         1.00× |
-| C (GCC -O2)   |     3.55 ms |  3.34 ms |      67.4 ms |     15.7 KB |  9,644 KB |  1.02× slower |
-| Node.js       |    45.60 ms | 44.70 ms |            — |           — | 79,960 KB | 13.08× slower |
-| Python 3      |    80.54 ms | 79.22 ms |            — |           — | 41,316 KB | 23.10× slower |
+| Rust (`-O`)   |     2.19 ms |  2.07 ms |     123.3 ms |  4,389.0 KB |  6,328 KB |  1.40× faster |
+| **Nami v0.3** | **3.07 ms** |  2.89 ms |      86.4 ms |     15.9 KB |  7,788 KB |         1.00× |
+| C (GCC -O2)   |     3.59 ms |  3.43 ms |      73.6 ms |     15.7 KB |  9,708 KB |  1.17× slower |
+| Node.js       |    47.94 ms | 46.39 ms |            — |           — | 80,160 KB | 15.62× slower |
+| Python 3      |    83.32 ms | 81.84 ms |            — |           — | 41,340 KB | 27.15× slower |
 
 ### 7. JSON Parse + Lookup + Stringify — 50K iterations
 
@@ -141,11 +142,11 @@ Runs an 8-way integer `switch` with `default` 2,000,000 times. Expected output: 
 
 | Language      | Median Time |  Min Time | Compile Time | Binary Size |  Peak RSS |        vs Nami |
 | ------------- | ----------: | --------: | -----------: | ----------: | --------: | -------------: |
-| Rust (`-O`)   |     1.12 ms |   1.05 ms |      86.1 ms |  4,387.7 KB |  2,236 KB |   1.44× faster |
-| C (GCC -O2)   |     1.58 ms |   1.50 ms |      58.3 ms |     15.6 KB |  1,772 KB |   1.02× faster |
-| **Nami v0.3** | **1.61 ms** |   1.52 ms |      75.9 ms |     15.7 KB |  1,772 KB |          1.00× |
-| Node.js       |    29.28 ms |  28.86 ms |            — |           — | 53,136 KB |  18.18× slower |
-| Python 3      |   231.69 ms | 227.58 ms |            — |           — | 10,052 KB | 143.84× slower |
+| Rust (`-O`)   |     1.22 ms |   1.20 ms |      88.4 ms |  4,387.7 KB |  2,364 KB |   1.31× faster |
+| **Nami v0.3** | **1.60 ms** |   1.53 ms |      70.0 ms |     15.7 KB |  1,832 KB |          1.00× |
+| C (GCC -O2)   |     1.65 ms |   1.56 ms |      56.8 ms |     15.6 KB |  1,768 KB |   1.03× slower |
+| Node.js       |    30.63 ms |  29.98 ms |            — |           — | 53,672 KB |  19.13× slower |
+| Python 3      |   221.78 ms | 219.90 ms |            — |           — | 10,040 KB | 138.50× slower |
 
 ## Reproducing
 

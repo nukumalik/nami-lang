@@ -262,7 +262,95 @@ impl CGenerator {
 
     pub(super) fn emit_block_stmts(&mut self, block: &Block) -> Result<bool, CodegenError> {
         let mut always_returns = false;
-        for (idx, stmt) in block.stmts.iter().enumerate() {
+        let mut idx = 0;
+        while idx < block.stmts.len() {
+            let stmt = &block.stmts[idx];
+            // General HOF fusion: fuse adjacent `const a = src.filter(p => c); const b = a.map(q => e);`
+            // when `a` is never referenced afterwards and element types are stack scalars.
+            if idx + 1 < block.stmts.len()
+                && let Stmt::VarDecl {
+                    mutable: false,
+                    pattern: BindingPattern::Ident(f_name),
+                    value: f_val,
+                    ..
+                } = stmt
+                && let Stmt::VarDecl {
+                    mutable: false,
+                    pattern: BindingPattern::Ident(m_name),
+                    value: m_val,
+                    ..
+                } = &block.stmts[idx + 1]
+                && !stmt_list_refs_ident(&block.stmts[idx + 2..], f_name)
+                && let ExprKind::Call { callee: fc, args: fa } = &f_val.kind
+                && let ExprKind::Member { object: src_obj, property: fp } = &fc.kind
+                && fp == "filter"
+                && fa.len() == 1
+                && let ExprKind::Arrow { param: f_param, body: f_cond } = &fa[0].kind
+                && let ExprKind::Call { callee: mc, args: ma } = &m_val.kind
+                && let ExprKind::Member { object: m_obj, property: mp } = &mc.kind
+                && mp == "map"
+                && ma.len() == 1
+                && matches!(&m_obj.kind, ExprKind::Ident(id) if id == f_name)
+                && let ExprKind::Arrow { param: m_param, body: m_body } = &ma[0].kind
+                && let Type::Array(elem_ty) = self.infer_expr(src_obj)
+                && !self.type_has_heap(&elem_ty)
+            {
+                let out_elem_ty =
+                    self.infer_expr_with_bindings(m_body, &[(m_param.clone(), (*elem_ty).clone())]);
+                if !self.type_has_heap(&out_elem_ty) {
+                    let src_c = self.emit_expr(src_obj)?;
+                    let out_arr_ty = Type::Array(Box::new(out_elem_ty.clone()));
+                    let arr_c = c_type_name(&out_arr_ty)?;
+                    self.extra_array_defs.push((arr_c.clone(), out_elem_ty.clone()));
+                    let idx_tmp = self.next_tmp("i");
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "{arr_c} {m_name} = ({arr_c}){{ .data = NULL, .length = 0, .cap = 0, .heap = false }};"
+                    )
+                    .unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "{arr_c}_reserve(&{m_name}, {src_c}.length);").unwrap();
+                    self.write_indent();
+                    writeln!(
+                        self.out,
+                        "for (int64_t {idx_tmp} = 0; {idx_tmp} < {src_c}.length; {idx_tmp}++) {{"
+                    )
+                    .unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    let f_decl = format_var_decl(false, &elem_ty, f_param)?;
+                    self.write_indent();
+                    writeln!(self.out, "{f_decl} = {src_c}.data[{idx_tmp}];").unwrap();
+                    self.define(f_param.clone(), (*elem_ty).clone());
+                    let cond_c = self.emit_expr(f_cond)?;
+                    self.write_indent();
+                    writeln!(self.out, "if ({cond_c}) {{").unwrap();
+                    self.indent += 1;
+                    self.push_scope();
+                    if m_param != f_param {
+                        let m_decl = format_var_decl(false, &elem_ty, m_param)?;
+                        self.write_indent();
+                        writeln!(self.out, "{m_decl} = {f_param};").unwrap();
+                    }
+                    self.define(m_param.clone(), (*elem_ty).clone());
+                    let body_c = self.emit_expr(m_body)?;
+                    self.write_indent();
+                    writeln!(self.out, "{m_name}.data[{m_name}.length++] = {body_c};").unwrap();
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                    self.track_owned_var(m_name.clone(), out_arr_ty.clone());
+                    self.define(m_name.clone(), out_arr_ty);
+                    idx += 2;
+                    continue;
+                }
+            }
             // Conservative last-use move elision: when `const b = a` moves an owned
             // variable from the current top scope and `a` is never referenced again in
             // the remaining statements (and we are not inside a loop), transfer ownership
@@ -293,12 +381,14 @@ impl CGenerator {
                     self.untrack_owned_in_top_scope(src_name);
                     self.track_owned_var(new_name.clone(), final_ty.clone());
                     self.define(new_name.clone(), final_ty);
+                    idx += 1;
                     continue;
                 }
             }
             if self.emit_stmt(stmt)? {
                 always_returns = true;
             }
+            idx += 1;
         }
         Ok(always_returns)
     }
@@ -1112,6 +1202,48 @@ impl CGenerator {
 
             if arms.len() == 1 && matches!(arms[0].pattern, SwitchPattern::Default) {
                 emit_arm_body(self, &arms[0].body, false)?;
+            } else if matches!(subj_ty, Type::Int | Type::I32 | Type::U8 | Type::Bool)
+                && arms
+                    .iter()
+                    .all(|a| matches!(a.pattern, SwitchPattern::Int(_) | SwitchPattern::Bool(_) | SwitchPattern::Default))
+            {
+                self.write_indent();
+                writeln!(self.out, "switch ((int64_t){tmp_subj}) {{").unwrap();
+                self.indent += 1;
+                for arm in arms {
+                    match &arm.pattern {
+                        SwitchPattern::Int(v) => {
+                            let lit = if *v == i64::MIN {
+                                "INT64_MIN".to_string()
+                            } else {
+                                format!("INT64_C({v})")
+                            };
+                            self.write_indent();
+                            writeln!(self.out, "case {lit}: {{").unwrap();
+                        }
+                        SwitchPattern::Bool(b) => {
+                            let lit = if *b { "1" } else { "0" };
+                            self.write_indent();
+                            writeln!(self.out, "case {lit}: {{").unwrap();
+                        }
+                        SwitchPattern::Default => {
+                            self.write_indent();
+                            writeln!(self.out, "default: {{").unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                    self.indent += 1;
+                    self.push_scope();
+                    let use_break = !matches!(target, SwitchTarget::Return);
+                    emit_arm_body(self, &arm.body, use_break)?;
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.write_indent();
+                    writeln!(self.out, "}}").unwrap();
+                }
+                self.indent -= 1;
+                self.write_indent();
+                writeln!(self.out, "}}").unwrap();
             } else {
                 for (i, arm) in arms.iter().enumerate() {
                     let kw = if i == 0 { "if" } else { "else if" };
