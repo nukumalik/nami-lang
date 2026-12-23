@@ -1256,7 +1256,7 @@ impl CGenerator {
                 .unwrap();
                 writeln!(
                     self.out,
-                    "static inline void {s_name}_release({s_name}* v);"
+                    "static void {s_name}_release({s_name}* v);"
                 )
                 .unwrap();
                 writeln!(self.out, "static inline nami_weak_{s_name}_t nami_weak_{s_name}_t_from_strong({s_name} p);").unwrap();
@@ -1281,7 +1281,7 @@ impl CGenerator {
                 .unwrap();
                 writeln!(
                     self.out,
-                    "static inline void {s_name}_release({s_name}* v);"
+                    "static void {s_name}_release({s_name}* v);"
                 )
                 .unwrap();
                 if opt_struct_types.contains(s_name) {

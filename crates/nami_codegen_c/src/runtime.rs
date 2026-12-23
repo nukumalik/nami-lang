@@ -361,7 +361,7 @@ impl CGenerator {
                 .unwrap();
                 writeln!(
                     self.out,
-                    "static inline void {s_name}_release({s_name}* v) {{ if (*v && --((*v)->strong_rc) == 0) {{ {s_name} box = *v; *v = NULL; {} if (--(box->weak_rc) == 0) {{ free(box);\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n    }} }} }}",
+                    "static void {s_name}_release({s_name}* v) {{ if (*v && --((*v)->strong_rc) == 0) {{ {s_name} box = *v; *v = NULL; {} if (--(box->weak_rc) == 0) {{ free(box);\n#ifdef NAMI_ARC_DEBUG\n    nami_arc_live--;\n#endif\n    }} }} }}",
                     release_stmts.join(" ")
                 )
                 .unwrap();
@@ -437,7 +437,7 @@ impl CGenerator {
             .unwrap();
             writeln!(
                 self.out,
-                "static inline void {s_name}_release({s_name}* v) {{ {} }}",
+                "static void {s_name}_release({s_name}* v) {{ {} }}",
                 release_stmts.join(" ")
             )
             .unwrap();

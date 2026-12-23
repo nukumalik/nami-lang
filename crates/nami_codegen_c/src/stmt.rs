@@ -425,20 +425,27 @@ impl CGenerator {
                     let init_c = self.emit_expr(acc_init)?;
                     let acc_decl = format_var_decl(true, &acc_ty, acc_name)?;
                     let idx_tmp = self.next_tmp("i");
+                    let n_tmp = self.next_tmp("n");
+                    let d_tmp = self.next_tmp("d");
+                    let elem_c = c_type_name(&elem_ty)?;
                     self.write_indent();
                     writeln!(self.out, "{acc_decl} = {init_c};").unwrap();
                     self.define(acc_name.clone(), acc_ty);
                     self.write_indent();
+                    writeln!(self.out, "const int64_t {n_tmp} = {src_c}.length;").unwrap();
+                    self.write_indent();
+                    writeln!(self.out, "const {elem_c}* {d_tmp} = {src_c}.data;").unwrap();
+                    self.write_indent();
                     writeln!(
                         self.out,
-                        "for (int64_t {idx_tmp} = 0; {idx_tmp} < {src_c}.length; {idx_tmp}++) {{"
+                        "for (int64_t {idx_tmp} = 0; {idx_tmp} < {n_tmp}; {idx_tmp}++) {{"
                     )
                     .unwrap();
                     self.indent += 1;
                     self.push_scope();
                     let f_decl = format_var_decl(false, &elem_ty, f_param)?;
                     self.write_indent();
-                    writeln!(self.out, "{f_decl} = {src_c}.data[{idx_tmp}];").unwrap();
+                    writeln!(self.out, "{f_decl} = {d_tmp}[{idx_tmp}];").unwrap();
                     self.define(f_param.clone(), (*elem_ty).clone());
                     let cond_c = self.emit_expr(f_cond)?;
                     self.write_indent();
@@ -804,6 +811,40 @@ impl CGenerator {
                 if let ExprKind::Index { object, index } = &target.kind {
                     let obj_c = self.emit_expr(object)?;
                     let idx_c = self.emit_expr(index)?;
+                    let compound_op = if let ExprKind::Binary { left, op, right } = &value.kind
+                        && matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
+                        && let ExprKind::Index {
+                            object: lo,
+                            index: li,
+                        } = &left.kind
+                        && expr_same_simple(object, lo)
+                        && expr_same_simple(index, li)
+                    {
+                        Some((*op, right.as_ref()))
+                    } else {
+                        None
+                    };
+                    if let Some((op, rhs)) = compound_op {
+                        let rhs_c = self.emit_expr(rhs)?;
+                        let tmp_idx = self.next_tmp("idx");
+                        let op_str = match op {
+                            BinaryOp::Add => "+=",
+                            BinaryOp::Sub => "-=",
+                            BinaryOp::Mul => "*=",
+                            _ => unreachable!(),
+                        };
+                        self.write_indent();
+                        writeln!(self.out, "const int64_t {tmp_idx} = {idx_c};").unwrap();
+                        self.write_indent();
+                        writeln!(
+                            self.out,
+                            "if ((uint64_t){tmp_idx} >= (uint64_t){obj_c}.length) nami_oob();"
+                        )
+                        .unwrap();
+                        self.write_indent();
+                        writeln!(self.out, "{obj_c}.data[{tmp_idx}] {op_str} ({rhs_c});").unwrap();
+                        return Ok(false);
+                    }
                     let val_c = self.emit_expr(value)?;
                     let tmp_idx = self.next_tmp("idx");
                     self.write_indent();
@@ -1836,6 +1877,26 @@ impl CGenerator {
         self.write_indent();
         writeln!(self.out, "}}").unwrap();
         Ok(())
+    }
+}
+
+fn expr_same_simple(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
+        (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (
+            ExprKind::Binary {
+                left: l1,
+                op: o1,
+                right: r1,
+            },
+            ExprKind::Binary {
+                left: l2,
+                op: o2,
+                right: r2,
+            },
+        ) => o1 == o2 && expr_same_simple(l1, l2) && expr_same_simple(r1, r2),
+        _ => false,
     }
 }
 
