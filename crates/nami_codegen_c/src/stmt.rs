@@ -1155,6 +1155,9 @@ impl CGenerator {
                 body,
                 ..
             } => {
+                if self.try_emit_axpy_for_loop(init, condition, update, body)? {
+                    return Ok(false);
+                }
                 let cont_label = self.next_tmp("cont");
                 self.write_indent();
                 writeln!(self.out, "{{").unwrap();
@@ -1682,8 +1685,8 @@ impl CGenerator {
         writeln!(self.out, "}}").unwrap();
         Ok(())
     }
-}
 
+}
 fn stmt_list_refs_ident(stmts: &[Stmt], name: &str) -> bool {
     stmts.iter().any(|s| stmt_refs_ident(s, name))
 }
@@ -1878,6 +1881,222 @@ impl CGenerator {
         writeln!(self.out, "}}").unwrap();
         Ok(())
     }
+
+    fn try_emit_axpy_for_loop(
+        &mut self,
+        init: &Option<Box<Stmt>>,
+        condition: &Option<Expr>,
+        update: &Option<Box<Stmt>>,
+        body: &Block,
+    ) -> Result<bool, CodegenError> {
+        let Some(Stmt::VarDecl {
+            mutable: true,
+            pattern: BindingPattern::Ident(j_name),
+            value: init_val,
+            ..
+        }) = init.as_deref()
+        else {
+            return Ok(false);
+        };
+        if !matches!(&init_val.kind, ExprKind::Int(0)) {
+            return Ok(false);
+        }
+        let Some(Expr {
+            kind:
+                ExprKind::Binary {
+                    left: cl,
+                    op: BinaryOp::Lt,
+                    right: cr,
+                },
+            ..
+        }) = condition
+        else {
+            return Ok(false);
+        };
+        if !matches!(&cl.kind, ExprKind::Ident(id) if id == j_name) {
+            return Ok(false);
+        }
+        let ExprKind::Ident(bound_name) = &cr.kind else {
+            return Ok(false);
+        };
+        let Some(Stmt::Assign {
+            target: ut,
+            value: uv,
+            ..
+        }) = update.as_deref()
+        else {
+            return Ok(false);
+        };
+        if !matches!(&ut.kind, ExprKind::Ident(id) if id == j_name) {
+            return Ok(false);
+        }
+        let ExprKind::Binary {
+            left: ul,
+            op: BinaryOp::Add,
+            right: ur,
+        } = &uv.kind
+        else {
+            return Ok(false);
+        };
+        if !matches!(&ul.kind, ExprKind::Ident(id) if id == j_name)
+            || !matches!(&ur.kind, ExprKind::Int(1))
+        {
+            return Ok(false);
+        }
+        if body.stmts.len() != 1 {
+            return Ok(false);
+        }
+        let Stmt::Assign {
+            target, value, ..
+        } = &body.stmts[0]
+        else {
+            return Ok(false);
+        };
+        let ExprKind::Index {
+            object: c_obj,
+            index: c_idx,
+        } = &target.kind
+        else {
+            return Ok(false);
+        };
+        let ExprKind::Ident(c_name) = &c_obj.kind else {
+            return Ok(false);
+        };
+        let Some(Type::Array(c_elem)) = self.lookup(c_name) else {
+            return Ok(false);
+        };
+        if !matches!(*c_elem, Type::Float | Type::F32 | Type::Int | Type::I32) {
+            return Ok(false);
+        }
+        let Some(c_base) = match_base_plus_idx(c_idx, j_name) else {
+            return Ok(false);
+        };
+        let ExprKind::Binary {
+            left: add_l,
+            op: BinaryOp::Add,
+            right: add_r,
+        } = &value.kind
+        else {
+            return Ok(false);
+        };
+        let ExprKind::Index {
+            object: lo,
+            index: li,
+        } = &add_l.kind
+        else {
+            return Ok(false);
+        };
+        if !expr_same_simple(c_obj, lo) || !expr_same_simple(c_idx, li) {
+            return Ok(false);
+        }
+        let ExprKind::Binary {
+            left: ml,
+            op: BinaryOp::Mul,
+            right: mr,
+        } = &add_r.kind
+        else {
+            return Ok(false);
+        };
+        let (scalar_name, b_name, b_base) = if let ExprKind::Ident(s) = &ml.kind
+            && let ExprKind::Index {
+                object: bo,
+                index: bi,
+            } = &mr.kind
+            && let ExprKind::Ident(bn) = &bo.kind
+            && let Some(bb) = match_base_plus_idx(bi, j_name)
+        {
+            (s.clone(), bn.clone(), bb)
+        } else if let ExprKind::Ident(s) = &mr.kind
+            && let ExprKind::Index {
+                object: bo,
+                index: bi,
+            } = &ml.kind
+            && let ExprKind::Ident(bn) = &bo.kind
+            && let Some(bb) = match_base_plus_idx(bi, j_name)
+        {
+            (s.clone(), bn.clone(), bb)
+        } else {
+            return Ok(false);
+        };
+        if self.lookup(&b_name) != Some(Type::Array(c_elem.clone()))
+            || self.lookup(&scalar_name) != Some((*c_elem).clone())
+        {
+            return Ok(false);
+        }
+        let elem_c = c_type_name(&c_elem)?;
+        let c_ptr = self.next_tmp("cd");
+        let b_ptr = self.next_tmp("bd");
+        let n_tmp = self.next_tmp("n");
+        let j_tmp = self.next_tmp("j");
+        self.write_indent();
+        writeln!(self.out, "{{").unwrap();
+        self.indent += 1;
+        self.write_indent();
+        writeln!(self.out, "const int64_t {n_tmp} = {bound_name};").unwrap();
+        self.write_indent();
+        writeln!(self.out, "if ({n_tmp} > 0) {{").unwrap();
+        self.indent += 1;
+        self.write_indent();
+        writeln!(
+            self.out,
+            "if ((uint64_t){c_base} >= (uint64_t){c_name}.length || (uint64_t)({c_base} + {n_tmp} - 1) >= (uint64_t){c_name}.length) nami_oob();"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(
+            self.out,
+            "if ((uint64_t){b_base} >= (uint64_t){b_name}.length || (uint64_t)({b_base} + {n_tmp} - 1) >= (uint64_t){b_name}.length) nami_oob();"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(self.out, "{elem_c}* const {c_ptr} = {c_name}.data + {c_base};").unwrap();
+        self.write_indent();
+        writeln!(
+            self.out,
+            "const {elem_c}* const {b_ptr} = {b_name}.data + {b_base};"
+        )
+        .unwrap();
+        self.write_indent();
+        writeln!(self.out, "for (int64_t {j_tmp} = 0; {j_tmp} < {n_tmp}; {j_tmp}++) {{").unwrap();
+        self.indent += 1;
+        self.write_indent();
+        writeln!(
+            self.out,
+            "{c_ptr}[{j_tmp}] += {scalar_name} * {b_ptr}[{j_tmp}];"
+        )
+        .unwrap();
+        self.indent -= 1;
+        self.write_indent();
+        writeln!(self.out, "}}").unwrap();
+        self.indent -= 1;
+        self.write_indent();
+        writeln!(self.out, "}}").unwrap();
+        self.indent -= 1;
+        self.write_indent();
+        writeln!(self.out, "}}").unwrap();
+        Ok(true)
+    }
+}
+
+fn match_base_plus_idx(expr: &Expr, idx_name: &str) -> Option<String> {
+    if let ExprKind::Binary {
+        left,
+        op: BinaryOp::Add,
+        right,
+    } = &expr.kind
+    {
+        if let ExprKind::Ident(b) = &left.kind
+            && matches!(&right.kind, ExprKind::Ident(id) if id == idx_name)
+        {
+            return Some(b.clone());
+        }
+        if let ExprKind::Ident(b) = &right.kind
+            && matches!(&left.kind, ExprKind::Ident(id) if id == idx_name)
+        {
+            return Some(b.clone());
+        }
+    }
+    None
 }
 
 fn expr_same_simple(a: &Expr, b: &Expr) -> bool {
