@@ -45,6 +45,19 @@ function main(): void {
 - **Diamond deduplication:** If multiple modules import the same dependency, it is loaded and included only once.
 - **Single native binary:** The compiler merges the resolved module graph in dependency-first order and emits one native executable via `cc -O2 -std=c11`.
 
+## Virtual `std/*` Standard Library Modules
+
+Built-in standard library modules are imported using `"std/<name>"` with no files required on disk:
+
+```typescript
+import { println } from "std/io"
+import { readFile, mkdir } from "std/fs"
+import { join, normalize } from "std/path"
+import { serveOn, jsonResponse, HttpRequest, HttpResponse } from "std/http"
+```
+
+Duplicate identical `std/*` imports across multiple files in a project are deduplicated automatically. See [11-stdlib.md](11-stdlib.md) for the full module list.
+
 ## Optional `main.nm` Entry-Point Convention
 
 - You can always pass any file explicitly: `nami run hello.nm`, `nami build examples/unions.nm -o ./unions`.

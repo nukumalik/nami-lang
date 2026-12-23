@@ -48,7 +48,7 @@ cc -O2 -std=c11 → native binary
 ## Current Limitations (`v0.3` in progress)
 
 - Extension methods support direct calls on variables/values (chained mutating calls on temporaries are rejected).
-- No HTTP server or Git-based package manager yet.
+- No Git-based package manager yet.
 - `nami build` always compiles with `-O2 -std=c11` (no dedicated `--release` flag yet).
 
 ## Roadmap
@@ -101,15 +101,15 @@ cc -O2 -std=c11 → native binary
 
 ### 3. Minimal Standard Library
 
-- [ ] **I/O:** `println` done; add full `stdin` / `stdout` / `stderr` helpers
-- [ ] **FS & Path:** `readFile`, `writeFile`, `fileExists`, `removeFile`, `cwd` done; add path manipulation helpers
-- [x] **OS:** `args`, `env`, `cwd`, `exit`
-- [ ] **Strings:** core string methods (`split`, `join`, etc.) done; expand UTF-8 helpers
-- [ ] **Math:** basic math functions and numeric helpers
-- [ ] **Time:** timestamp, duration, sleep, basic formatting
-- [ ] **JSON:** `parseJSON` / `toJSON` with `JsonValue` (`O(1)` hash index) done; optional direct struct decode/encode
-- [ ] **HTTP:** client (`httpGet`, `httpPost`) done; add **HTTP server** for REST APIs
-- [ ] *(Optional)* Organize builtins cleanly into `std/*` modules
+- [x] **I/O (`std/io`):** `println`, `print`, `eprintln`, `eprint`, `readLine`, `readAllStdin`
+- [x] **FS & Path (`std/fs`, `std/path`):** `readFile`, `writeFile`, `appendFile`, `fileExists`, `removeFile`, `mkdir`, `readDir`, `rename`, `isDir`, `isFile`, `readFileAsync`, `join`, `dirname`, `basename`, `extname`, `normalize`, `isAbsolute`
+- [x] **OS (`std/os`):** `args`, `env`, `cwd`, `exit`
+- [x] **Strings (`std/strings` & methods):** core string methods + UTF-8 helpers (`charCount`, `chars`, `codePointAt`, `slice`, `indexOf`, `fromCodePoint`)
+- [x] **Math (`std/math`):** `abs`, `absInt` (UB-free), `floor`, `ceil`, `round`, `sqrt`, `pow`, `min`, `max`, `minInt`, `maxInt`, `clamp`, `sin`, `cos`, `tan`, `log`, `exp`, `pi`, `e`
+- [x] **Time (`std/time`):** `nowMs`, `nowSec`, `monotonicMs`, `sleepMs`, `sleepAsync`, `formatISO`, `formatTime`
+- [x] **JSON (`std/json`):** `parseJSON` / `toJSON` with `JsonValue` (`O(1)` hash index) *(direct struct decode/encode deferred)*
+- [x] **HTTP (`std/http`):** client (`httpGet`, `httpPost`) + hardened synchronous POSIX **HTTP server** (`serve`, `serveOn`, `HttpRequest`, `HttpResponse`, response helpers)
+- [x] Organized cleanly into virtual `std/*` modules
 
 ### 4. Toolchain, Testing & Developer Experience
 
@@ -136,6 +136,6 @@ A developer can complete this end-to-end flow from scratch without workarounds:
 
 1. Run `nami init api-app` to scaffold a new project. `[x]`
 2. Add a Git dependency or C library (e.g., `sqlite3`) via `nami.toml` and `extern "C"`. `[ ]`
-3. Build a simple REST API using the HTTP server and JSON stdlib. `[ ]`
+3. Build a simple REST API using the HTTP server and JSON stdlib. `[x]`
 4. Run unit tests with `nami test` and format code with `nami fmt`. `[x]`
 5. Run `nami build --release` to produce a single native binary with zero memory leaks (`ARC_LIVE=0` / ASan clean). `[ ]` *(zero-leak ARC already verified; `--release` flag pending)*
