@@ -46,6 +46,18 @@ pub fn emit_c(program: &Program) -> Result<String, CodegenError> {
     Ok(cg.out)
 }
 
+pub fn emit_c_with_json_cache(program: &Program) -> Result<(String, Option<String>), CodegenError> {
+    let mut cg = CGenerator::new();
+    cg.external_json_runtime = true;
+    cg.generate(program, false)?;
+    let json_c = if cg.emitted_external_json {
+        Some(json_runtime::standalone_json_runtime_c())
+    } else {
+        None
+    };
+    Ok((cg.out, json_c))
+}
+
 pub fn collect_link_libs(program: &Program) -> Vec<String> {
     let mut libs = Vec::new();
     for item in &program.items {
@@ -122,6 +134,8 @@ struct CGenerator {
     test_mode: bool,
     in_test_fn: bool,
     self_is_ptr: bool,
+    external_json_runtime: bool,
+    emitted_external_json: bool,
     current_return_ty: Type,
     tmp_counter: usize,
 }
@@ -158,6 +172,8 @@ impl CGenerator {
             test_mode: false,
             in_test_fn: false,
             self_is_ptr: false,
+            external_json_runtime: false,
+            emitted_external_json: false,
             current_return_ty: Type::Void,
             tmp_counter: 0,
         }
@@ -1241,7 +1257,12 @@ impl CGenerator {
             self.out.push_str(http_runtime::HTTP_RUNTIME_C);
         }
         if uses_json {
-            self.out.push_str(json_runtime::JSON_RUNTIME_C);
+            if self.external_json_runtime {
+                self.emitted_external_json = true;
+                self.out.push_str(json_runtime::JSON_RUNTIME_DECLS_C);
+            } else {
+                self.out.push_str(json_runtime::JSON_RUNTIME_C);
+            }
         }
         self.emit_composite_arc_helpers(
             &tuple_defs,

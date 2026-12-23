@@ -28,7 +28,7 @@ All benchmark source files and the automated runner are located in [`benchmarks/
 - **Beats Node.js v24 & Python 3.14 on all 9/9 benchmarks.**
 - **Beats C (GCC `-O2`) on 7/9 benchmarks** (`fib`, `sum_loop`, `strings`, `map`, `array_hof`, `json`, `switch_dispatch`; excluding `ref_weak` where GCC elides non-escaping `malloc`/`free`, and `format_spec` at 1.04×).
 - **`strings` (ARC, #1 fastest):** **10.62 ms** (down from 17.89 ms) — **2.42× faster than Rust**, **3.15× faster than C `-O2`**, **3.20× faster than Node.js**, and **5.00× faster than Python 3**.
-- **`json` (#1 fastest):** **31.70 ms** (down from 32.74 ms; **−25% compile time**: 432.2 → 323.9 ms; **−22% binary size**: 36.8 → 28.8 KB) — beats **C `-O2`** (36.36 ms), **Rust `serde_json`** (36.91 ms), **Node.js** (**2.50× faster**), and **Python 3** (**7.61× faster**).
+- **`json` (cached `json_rt.o`):** **33.37 ms** (tied with C `-O2` 33.28 ms; **4.71× faster compile time**: 432.2 → **91.7 ms**, faster than C's 112.3 ms; **29.3 KB** binary) — **1.08× faster than Rust `serde_json`**, **2.33× faster than Node.js**, and **7.50× faster than Python 3**.
 - **`map` (cached hash, 0.80 load factor, #1 fastest):** **57.37 ms / 17.0 MB RSS** (down from 74.64 ms / 31.7 MB RSS) — beats **C `-O2`** (86.39 ms), **Rust** (129.60 ms / 18.6 MB RSS), **Node.js** (**2.26× faster**), and **Python 3** (**2.44× faster**).
 - **`array_hof` (`filter`+`map` fusion):** **3.07 ms / 7.8 MB RSS** (down from 3.49 ms / 9.7 MB RSS) — beats **C `-O2`** (3.59 ms, **1.17× faster**), **Node.js** (**15.62× faster**), and **Python 3** (**27.15× faster**).
 - **`format_spec` (single-pass 256B stack buffer):** **15.02 ms** (down from 30.04 ms / 71.05 ms, **2.00× faster** than 2-pass) — within **1.04× of C `-O2`** (14.38 ms) and **1.06× of Rust** (14.15 ms), **3.02× faster than Node.js** with **32× less RAM** (1.9 MB vs 61.0 MB).
@@ -118,11 +118,11 @@ Expected output: `2250000 103`.
 
 | Language            |  Median Time |  Min Time | Compile Time | Binary Size |  Peak RSS |      vs Nami |
 | ------------------- | -----------: | --------: | -----------: | ----------: | --------: | -----------: |
-| **Nami v0.3**       | **31.70 ms** |  31.26 ms |     323.9 ms |     28.8 KB |  1,900 KB |        1.00× |
-| C (GCC -O2)         |     36.36 ms |  34.45 ms |     147.5 ms |     16.3 KB |  1,900 KB | 1.15× slower |
-| Rust (`serde_json`) |     36.91 ms |  36.40 ms |      26.2 ms |    524.6 KB |  2,456 KB | 1.16× slower |
-| Node.js             |     79.36 ms |  78.72 ms |            — |           — | 55,620 KB | 2.50× slower |
-| Python 3            |    241.23 ms | 237.12 ms |            — |           — | 11,460 KB | 7.61× slower |
+| C (GCC -O2)         |     33.28 ms |  32.47 ms |     112.3 ms |     16.3 KB |  1,900 KB | 1.00× faster |
+| **Nami v0.3**       | **33.37 ms** |  32.61 ms |      91.7 ms |     29.3 KB |  1,900 KB |        1.00× |
+| Rust (`serde_json`) |     36.14 ms |  35.46 ms |      15.9 ms |    524.6 KB |  2,452 KB | 1.08× slower |
+| Node.js             |     77.81 ms |  77.67 ms |            — |           — | 55,340 KB | 2.33× slower |
+| Python 3            |    250.19 ms | 239.99 ms |            — |           — | 11,456 KB | 7.50× slower |
 
 ### 8. Template Format Specifiers (`:06d`, `:04x`, `:.2f`) — 100K iterations
 

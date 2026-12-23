@@ -105,12 +105,14 @@ fn main() {
                     .unwrap_or("nami_out");
                 PathBuf::from(stem)
             });
-            let (c_code, libs) = compile_to_c(path);
-            build_native(&c_code, &out_path, &libs, &extra_cc_flags);
+            let (c_code, libs, json_c) = compile_to_c_for_build(path);
+            let extra_objs = ensure_json_cache_obj(json_c.as_deref());
+            build_native(&c_code, &out_path, &libs, &extra_cc_flags, &extra_objs);
             println!("Built native binary: {}", out_path.display());
         }
         "run" => {
-            let (c_code, libs) = compile_to_c(path);
+            let (c_code, libs, json_c) = compile_to_c_for_build(path);
+            let extra_objs = ensure_json_cache_obj(json_c.as_deref());
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -137,7 +139,7 @@ fn main() {
                     _ => i += 1,
                 }
             }
-            build_native(&c_code, &tmp_bin, &libs, &extra_cc_flags);
+            build_native(&c_code, &tmp_bin, &libs, &extra_cc_flags, &extra_objs);
             let status = match Command::new(&tmp_bin).args(pass_args).status() {
                 Ok(s) => s,
                 Err(err) => {
@@ -196,7 +198,7 @@ fn main() {
                     libs.push("pthread".to_string());
                 }
                 let tmp_bin = reserve_temp_path(&format!("nami_test_{stem}"), "");
-                build_native(&c_code, &tmp_bin, &libs, &[]);
+                build_native(&c_code, &tmp_bin, &libs, &[], &[]);
                 let status = Command::new(&tmp_bin).status();
                 let _ = fs::remove_file(&tmp_bin);
                 match status {
@@ -602,7 +604,83 @@ fn reserve_temp_path(prefix: &str, ext: &str) -> PathBuf {
     process::exit(1);
 }
 
-fn build_native(c_code: &str, out_path: &Path, link_libs: &[String], extra_flags: &[String]) {
+fn compile_to_c_for_build(path: &Path) -> (String, Vec<String>, Option<String>) {
+    let program = load_and_check(path);
+    let mut libs = collect_link_libs(&program);
+    if program_uses_async(&program) && cfg!(unix) {
+        libs.push("pthread".to_string());
+    }
+    match nami_codegen_c::emit_c_with_json_cache(&program) {
+        Ok((c, json_c)) => (c, libs, json_c),
+        Err(err) => {
+            eprintln!("{}", err);
+            process::exit(1);
+        }
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn ensure_json_cache_obj(json_c: Option<&str>) -> Vec<PathBuf> {
+    let Some(src) = json_c else {
+        return Vec::new();
+    };
+    let cache_base = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(env::temp_dir);
+    let cache_dir = cache_base.join("nami");
+    if fs::create_dir_all(&cache_dir).is_err() {
+        return Vec::new();
+    }
+    let hash = fnv1a_64(src.as_bytes());
+    let obj_path = cache_dir.join(format!("json_rt_{hash:016x}.o"));
+    if obj_path.exists() {
+        return vec![obj_path];
+    }
+    let tmp_c = reserve_temp_path("nami_json_rt", ".c");
+    let tmp_o = cache_dir.join(format!("json_rt_{hash:016x}.{}.tmp.o", process::id()));
+    if fs::write(&tmp_c, src).is_err() {
+        let _ = fs::remove_file(&tmp_c);
+        return Vec::new();
+    }
+    let status = Command::new("cc")
+        .args(["-O2", "-std=c11", "-c", "-o"])
+        .arg(&tmp_o)
+        .arg(&tmp_c)
+        .status();
+    let _ = fs::remove_file(&tmp_c);
+    match status {
+        Ok(s) if s.success() => {
+            if fs::rename(&tmp_o, &obj_path).is_err() {
+                let _ = fs::remove_file(&tmp_o);
+                if !obj_path.exists() {
+                    return Vec::new();
+                }
+            }
+            vec![obj_path]
+        }
+        _ => {
+            let _ = fs::remove_file(&tmp_o);
+            Vec::new()
+        }
+    }
+}
+
+fn build_native(
+    c_code: &str,
+    out_path: &Path,
+    link_libs: &[String],
+    extra_flags: &[String],
+    extra_objs: &[PathBuf],
+) {
     let tmp_c = reserve_temp_path("nami_build", ".c");
     match OpenOptions::new().write(true).truncate(true).open(&tmp_c) {
         Ok(mut f) => {
@@ -623,6 +701,9 @@ fn build_native(c_code: &str, out_path: &Path, link_libs: &[String], extra_flags
     cmd.args(["-O2", "-std=c11", "-o"])
         .arg(out_path)
         .arg(&tmp_c);
+    for obj in extra_objs {
+        cmd.arg(obj);
+    }
     for flag in extra_flags {
         cmd.arg(flag);
     }

@@ -764,3 +764,106 @@ static nami_str_t toJSON(JsonValue v) {
     return res;
 }
 "#;
+
+pub const JSON_RUNTIME_DECLS_C: &str = r#"
+JsonValue JsonValue_retain(JsonValue v);
+void JsonValue_release(JsonValue* p);
+nami_opt_JsonValue_t nami_opt_JsonValue_t_retain(nami_opt_JsonValue_t o);
+void nami_opt_JsonValue_t_release(nami_opt_JsonValue_t* o);
+bool JsonValue_isNull(JsonValue v);
+nami_opt_bool_t JsonValue_asBool(JsonValue v);
+nami_opt_int_t JsonValue_asInt(JsonValue v);
+nami_opt_float_t JsonValue_asFloat(JsonValue v);
+nami_opt_string_t JsonValue_asString(JsonValue v);
+nami_opt_JsonValue_t JsonValue_get(JsonValue v, nami_str_t key);
+nami_opt_JsonValue_t JsonValue_at(JsonValue v, int64_t idx);
+nami_tuple_JsonValue_opt_error_t parseJSON(nami_str_t src);
+nami_str_t toJSON(JsonValue v);
+"#;
+
+pub fn standalone_json_runtime_c() -> String {
+    let prelude = r#"#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { const char* ptr; int64_t* rc; } nami_str_t;
+static inline nami_str_t nami_str_lit(const char* s) { return (nami_str_t){ .ptr = s, .rc = NULL }; }
+static inline nami_str_t nami_str_retain(nami_str_t s) { if (s.rc) (*s.rc)++; return s; }
+static inline nami_str_t nami_str_alloc(size_t size, char** out_buf) {
+    unsigned char* raw = (unsigned char*)malloc(sizeof(int64_t) + size);
+    if (!raw) { *out_buf = NULL; return nami_str_lit(""); }
+    int64_t* rc = (int64_t*)raw;
+    *rc = 1;
+    *out_buf = (char*)(raw + sizeof(int64_t));
+    return (nami_str_t){ .ptr = *out_buf, .rc = rc };
+}
+static inline void nami_str_release(nami_str_t s) {
+    if (s.rc && --(*s.rc) == 0) free(s.rc);
+}
+typedef struct { nami_str_t message; } nami_error_t;
+typedef struct { bool has_value; int64_t value; } nami_opt_int_t;
+typedef struct { bool has_value; double value; } nami_opt_float_t;
+typedef struct { bool has_value; bool value; } nami_opt_bool_t;
+typedef struct { bool has_value; nami_str_t value; } nami_opt_string_t;
+typedef struct { bool has_value; nami_error_t value; } nami_opt_error_t;
+typedef struct nami_json_box_s nami_json_box_t;
+typedef nami_json_box_t* JsonValue;
+typedef struct { bool has_value; JsonValue value; } nami_opt_JsonValue_t;
+struct nami_json_box_s { int64_t rc; int tag; int64_t length; union { bool b; int64_t i; double f; nami_str_t s; struct { JsonValue* items; int64_t cap; } arr; struct { nami_str_t* keys; JsonValue* vals; int64_t cap; int64_t* buckets; int64_t bucket_cap; } obj; } data; };
+typedef struct { JsonValue v0; nami_opt_error_t v1; } nami_tuple_JsonValue_opt_error_t;
+"#;
+    let body = JSON_RUNTIME_C
+        .replace(
+            "static inline JsonValue JsonValue_retain(",
+            "JsonValue JsonValue_retain(",
+        )
+        .replace("static void JsonValue_release(", "void JsonValue_release(")
+        .replace(
+            "static inline nami_opt_JsonValue_t nami_opt_JsonValue_t_retain(",
+            "nami_opt_JsonValue_t nami_opt_JsonValue_t_retain(",
+        )
+        .replace(
+            "static inline void nami_opt_JsonValue_t_release(",
+            "void nami_opt_JsonValue_t_release(",
+        )
+        .replace(
+            "static inline bool JsonValue_isNull(",
+            "bool JsonValue_isNull(",
+        )
+        .replace(
+            "static inline nami_opt_bool_t JsonValue_asBool(",
+            "nami_opt_bool_t JsonValue_asBool(",
+        )
+        .replace(
+            "static inline nami_opt_int_t JsonValue_asInt(",
+            "nami_opt_int_t JsonValue_asInt(",
+        )
+        .replace(
+            "static inline nami_opt_float_t JsonValue_asFloat(",
+            "nami_opt_float_t JsonValue_asFloat(",
+        )
+        .replace(
+            "static inline nami_opt_string_t JsonValue_asString(",
+            "nami_opt_string_t JsonValue_asString(",
+        )
+        .replace(
+            "static inline nami_opt_JsonValue_t JsonValue_get(",
+            "nami_opt_JsonValue_t JsonValue_get(",
+        )
+        .replace(
+            "static inline nami_opt_JsonValue_t JsonValue_at(",
+            "nami_opt_JsonValue_t JsonValue_at(",
+        )
+        .replace(
+            "static nami_tuple_JsonValue_opt_error_t parseJSON(",
+            "nami_tuple_JsonValue_opt_error_t parseJSON(",
+        )
+        .replace("static nami_str_t toJSON(", "nami_str_t toJSON(");
+    format!("{prelude}\n{body}\n")
+}
