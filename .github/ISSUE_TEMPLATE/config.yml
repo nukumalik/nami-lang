@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Nami Documentation
+    url: https://github.com/nukumalik/nami-lang/tree/main/docs
+    about: Language reference, guides, and internals.
