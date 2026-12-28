@@ -2608,9 +2608,22 @@ static inline nami_tuple_bool_opt_error_t nami_serve_impl(
 #endif
 }
 
+static inline void nami_http_release_handler(nami_fn_HttpRequest_to_HttpResponse_t* h) {
+    if (h && h->env && --(*(int64_t*)h->env) == 0) {
+        if (h->drop) h->drop(h->env);
+        free(h->env);
+        h->env = NULL;
+#ifdef NAMI_ARC_DEBUG
+        nami_arc_live--;
+#endif
+    }
+}
+
 static inline nami_tuple_bool_opt_error_t serveOn(nami_str_t host, int64_t port, nami_fn_HttpRequest_to_HttpResponse_t handler) {
     nami_http_server_cfg_t cfg = nami_http_default_cfg();
-    return nami_serve_impl(host.ptr, port, false, 128, &cfg, handler);
+    nami_tuple_bool_opt_error_t res = nami_serve_impl(host.ptr, port, false, 128, &cfg, handler);
+    nami_http_release_handler(&handler);
+    return res;
 }
 
 static inline nami_tuple_bool_opt_error_t serveWithOptions(ServeOptions opts, nami_fn_HttpRequest_to_HttpResponse_t handler) {
@@ -2636,12 +2649,16 @@ static inline nami_tuple_bool_opt_error_t serveWithOptions(ServeOptions opts, na
     if (opts.captureBodyBytes.has_value) {
         cfg.capture_body_bytes = opts.captureBodyBytes.value;
     }
-    return nami_serve_impl(host, opts.port, reuse_port, backlog, &cfg, handler);
+    nami_tuple_bool_opt_error_t res = nami_serve_impl(host, opts.port, reuse_port, backlog, &cfg, handler);
+    nami_http_release_handler(&handler);
+    return res;
 }
 
 static inline nami_tuple_bool_opt_error_t serve(int64_t port, nami_fn_HttpRequest_to_HttpResponse_t handler) {
     nami_http_server_cfg_t cfg = nami_http_default_cfg();
-    return nami_serve_impl("0.0.0.0", port, false, 128, &cfg, handler);
+    nami_tuple_bool_opt_error_t res = nami_serve_impl("0.0.0.0", port, false, 128, &cfg, handler);
+    nami_http_release_handler(&handler);
+    return res;
 }
 "#;
         self.out.push_str(code);

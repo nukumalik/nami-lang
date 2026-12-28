@@ -1,5 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
 
 use nami_lexer::Span;
 use nami_parser::ast::{Item, Program};
@@ -56,7 +58,7 @@ pub fn run_lsp_server() {
                     && let (Some(uri), Some(text)) = (td.get_str("uri"), td.get_str("text"))
                 {
                     docs.insert(uri.to_string(), text.to_string());
-                    publish_diagnostics(&mut writer, uri, text);
+                    publish_diagnostics(&mut writer, uri, text, &docs);
                 }
             }
             "textDocument/didChange" => {
@@ -67,7 +69,7 @@ pub fn run_lsp_server() {
                     && let Some(text) = last.get_str("text")
                 {
                     docs.insert(uri.to_string(), text.to_string());
-                    publish_diagnostics(&mut writer, uri, text);
+                    publish_diagnostics(&mut writer, uri, text, &docs);
                 }
             }
             "textDocument/didSave" => {
@@ -77,7 +79,7 @@ pub fn run_lsp_server() {
                     .and_then(|t| t.get_str("uri"))
                     && let Some(text) = docs.get(uri)
                 {
-                    publish_diagnostics(&mut writer, uri, text);
+                    publish_diagnostics(&mut writer, uri, text, &docs);
                 }
             }
             "textDocument/didClose" => {
@@ -241,21 +243,273 @@ fn write_message(writer: &mut impl Write, body: &str) {
     let _ = writer.flush();
 }
 
-fn publish_diagnostics(writer: &mut impl Write, uri: &str, src: &str) {
-    let mut diags: Vec<String> = Vec::new();
-    match parse(src) {
-        Err(err) => {
-            diags.push(diag_to_json(err.span, &err.message, src));
+struct LspModuleLoader<'a> {
+    open_docs: HashMap<PathBuf, &'a str>,
+    loaded: HashSet<PathBuf>,
+    visiting: HashSet<PathBuf>,
+    merged_items: Vec<Item>,
+    item_sources: Vec<PathBuf>,
+    sources: HashMap<PathBuf, String>,
+    exports: HashMap<PathBuf, HashMap<String, bool>>,
+    root_canon: PathBuf,
+    root_diags: Vec<(Span, String)>,
+}
+
+impl<'a> LspModuleLoader<'a> {
+    fn new(root_canon: PathBuf, docs: &'a HashMap<String, String>) -> Self {
+        let mut open_docs = HashMap::new();
+        for (u, text) in docs {
+            if let Some(p) = uri_to_path(u) {
+                let canon = fs::canonicalize(&p).unwrap_or(p);
+                open_docs.insert(canon, text.as_str());
+            }
         }
-        Ok(program) => {
-            let check_res = if has_generics(&program) {
-                monomorphize(&program).map(|_| ())
+        Self {
+            open_docs,
+            loaded: HashSet::new(),
+            visiting: HashSet::new(),
+            merged_items: Vec::new(),
+            item_sources: Vec::new(),
+            sources: HashMap::new(),
+            exports: HashMap::new(),
+            root_canon,
+            root_diags: Vec::new(),
+        }
+    }
+
+    fn resolve_module_path(from_file: &Path, import_path: &str) -> Option<PathBuf> {
+        let base_dir = from_file.parent()?;
+        let candidate = base_dir.join(import_path);
+        let mut tries = vec![candidate.clone()];
+        if candidate.extension().is_none() {
+            tries.push(candidate.with_extension("nm"));
+        }
+        for t in tries {
+            if t.is_file() {
+                return Some(fs::canonicalize(&t).unwrap_or(t));
+            }
+        }
+        None
+    }
+
+    fn read_file(&self, canon: &Path) -> Option<String> {
+        if let Some(text) = self.open_docs.get(canon) {
+            return Some((*text).to_string());
+        }
+        fs::read_to_string(canon).ok()
+    }
+
+    fn load(&mut self, path: &Path) -> Result<(), String> {
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.loaded.contains(&canon) {
+            return Ok(());
+        }
+        if !self.visiting.insert(canon.clone()) {
+            if canon == self.root_canon {
+                self.root_diags.push((
+                    Span {
+                        start: 0,
+                        end: 0,
+                        line: 1,
+                        col: 1,
+                    },
+                    format!("circular import detected involving `{}`", canon.display()),
+                ));
+            }
+            return Ok(());
+        }
+        let Some(src) = self.read_file(&canon) else {
+            self.visiting.remove(&canon);
+            return Err(format!("could not read module `{}`", canon.display()));
+        };
+        let is_root = canon == self.root_canon;
+        self.sources.insert(canon.clone(), src.clone());
+
+        let program = match parse(&src) {
+            Ok(p) => p,
+            Err(e) => {
+                self.visiting.remove(&canon);
+                if is_root {
+                    self.root_diags.push((e.span, e.message));
+                }
+                return Ok(());
+            }
+        };
+
+        let mut decls = HashMap::new();
+        for item in &program.items {
+            match item {
+                Item::Function(f) if f.receiver.is_none() => {
+                    decls.insert(f.name.clone(), f.exported);
+                }
+                Item::TypeDecl(t) => {
+                    decls.insert(t.name.clone(), t.exported);
+                }
+                Item::UnionDecl(u) => {
+                    decls.insert(u.name.clone(), u.exported);
+                }
+                Item::InterfaceDecl(i) => {
+                    decls.insert(i.name.clone(), i.exported);
+                }
+                _ => {}
+            }
+        }
+        self.exports.insert(canon.clone(), decls);
+
+        for item in &program.items {
+            if let Item::Import(imp) = item {
+                if nami_types::stdlib::is_std_module(&imp.path) {
+                    if let Some(std_mod) = nami_types::stdlib::resolve_std_module(&imp.path) {
+                        for name in &imp.names {
+                            let exported = std_mod.functions.iter().any(|(n, _)| *n == name.as_str())
+                                || std_mod.types.iter().any(|t| t.name == name.as_str());
+                            if !exported && is_root {
+                                self.root_diags.push((
+                                    imp.span,
+                                    format!("module `{}` does not export `{name}`", imp.path),
+                                ));
+                            }
+                        }
+                    } else if is_root {
+                        self.root_diags.push((
+                            imp.span,
+                            format!("unknown standard library module `{}`", imp.path),
+                        ));
+                    }
+                    continue;
+                }
+                let Some(target_path) = Self::resolve_module_path(&canon, &imp.path) else {
+                    if is_root {
+                        self.root_diags.push((
+                            imp.span,
+                            format!("module `{}` not found", imp.path),
+                        ));
+                    }
+                    continue;
+                };
+                let _ = self.load(&target_path);
+                if is_root
+                    && let Some(target_decls) = self.exports.get(&target_path)
+                {
+                    for name in &imp.names {
+                        match target_decls.get(name) {
+                            Some(true) => {}
+                            Some(false) => {
+                                self.root_diags.push((
+                                    imp.span,
+                                    format!(
+                                        "symbol `{name}` in `{}` is private (add `export` to import it)",
+                                        imp.path
+                                    ),
+                                ));
+                            }
+                            None => {
+                                self.root_diags.push((
+                                    imp.span,
+                                    format!("module `{}` does not export `{name}`", imp.path),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for item in program.items {
+            match item {
+                Item::Import(ref imp) if nami_types::stdlib::is_std_module(&imp.path) => {
+                    self.merged_items.push(item);
+                    self.item_sources.push(canon.clone());
+                }
+                Item::Import(_) => {}
+                _ => {
+                    self.merged_items.push(item);
+                    self.item_sources.push(canon.clone());
+                }
+            }
+        }
+
+        self.visiting.remove(&canon);
+        self.loaded.insert(canon);
+        Ok(())
+    }
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file://")?;
+    let mut out = Vec::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok().map(PathBuf::from)
+}
+
+fn publish_diagnostics(
+    writer: &mut impl Write,
+    uri: &str,
+    src: &str,
+    docs: &HashMap<String, String>,
+) {
+    let mut diags: Vec<String> = Vec::new();
+    if let Some(file_path) = uri_to_path(uri)
+        && file_path.exists()
+    {
+        let root_canon = fs::canonicalize(&file_path).unwrap_or(file_path);
+        let mut loader = LspModuleLoader::new(root_canon.clone(), docs);
+        let _ = loader.load(&root_canon);
+        for (span, msg) in loader.root_diags {
+            diags.push(diag_to_json(span, &msg, src));
+        }
+        let raw_program = Program {
+            items: loader.merged_items,
+        };
+        if !raw_program.items.is_empty() {
+            let check_res = if has_generics(&raw_program) {
+                monomorphize(&raw_program).and_then(|p| check(&p))
             } else {
-                check(&program)
+                check(&raw_program)
             };
             if let Err(errs) = check_res {
                 for err in errs {
-                    diags.push(diag_to_json(err.span, &err.message, src));
+                    let belongs_to_root = err
+                        .item_index
+                        .and_then(|i| loader.item_sources.get(i))
+                        .map(|p| p == &root_canon)
+                        .unwrap_or(true);
+                    if belongs_to_root {
+                        diags.push(diag_to_json(err.span, &err.message, src));
+                    }
+                }
+            }
+        }
+    } else {
+        match parse(src) {
+            Err(err) => {
+                diags.push(diag_to_json(err.span, &err.message, src));
+            }
+            Ok(program) => {
+                let check_res = if has_generics(&program) {
+                    monomorphize(&program).and_then(|p| check(&p))
+                } else {
+                    check(&program)
+                };
+                if let Err(errs) = check_res {
+                    for err in errs {
+                        diags.push(diag_to_json(err.span, &err.message, src));
+                    }
                 }
             }
         }

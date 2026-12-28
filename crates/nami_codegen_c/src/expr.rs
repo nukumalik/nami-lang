@@ -458,7 +458,11 @@ impl CGenerator {
                         }
                         let mut rendered = Vec::with_capacity(elems.len());
                         for e in elems {
-                            rendered.push(self.emit_expr_as(e, Some(elem_ty))?);
+                            let mut ec = self.emit_expr_as(e, Some(elem_ty))?;
+                            if self.type_has_heap(elem_ty) && is_borrowed_expr(e) {
+                                ec = self.retain_expr_for_type(elem_ty, &ec)?;
+                            }
+                            rendered.push(ec);
                         }
                         return Ok(format!(
                             "({arr_c}){{ .data = ({elem_c}[]){{ {} }}, .length = INT64_C({}), .cap = INT64_C(0), .heap = false }}",
