@@ -1,0 +1,30 @@
+import { println } from "std/io"
+import { write, exists, remove } from "std/fs"
+import { env, cwd, exit } from "std/os"
+
+function main(): void {
+  const [dir, derr] = cwd()
+  if (derr != null) {
+    println(`cwd failed: ${derr.message}`)
+    exit(1)
+  }
+  println(`cwd=${dir}`)
+
+  const home = env("HOME") ?? "unknown"
+  println(`home=${home}`)
+
+  const path = "nami_os_helpers_demo.txt"
+  const [_w, werr] = write(path, "demo")
+  if (werr != null) {
+    println(`write failed: ${werr.message}`)
+    exit(1)
+  }
+  println(`exists before remove=${exists(path)}`)
+
+  const [_r, rerr] = remove(path)
+  if (rerr != null) {
+    println(`remove failed: ${rerr.message}`)
+    exit(1)
+  }
+  println(`exists after remove=${exists(path)}`)
+}

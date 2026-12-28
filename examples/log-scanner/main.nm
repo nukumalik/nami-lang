@@ -1,0 +1,81 @@
+import { println } from "std/io"
+import { parseFlags, flag, positionals } from "std/cli"
+import { read, list, isDir, isFile } from "std/fs"
+import { join, normalize } from "std/path"
+import { match } from "std/regex"
+import { exit } from "std/os"
+
+function scanFile(filePath: string, pattern: string): [int, Error?] {
+  const [content, err] = read(filePath)
+  if (err != null) {
+    return [0, err]
+  }
+  let matches = 0
+  let lineNo = 0
+  for (const line of content.split("\n")) {
+    lineNo = lineNo + 1
+    const [hit, rerr] = match(pattern, line)
+    if (rerr != null) {
+      return [matches, rerr]
+    }
+    if (hit) {
+      matches = matches + 1
+      println(`${filePath}:${lineNo}: ${line}`)
+    }
+  }
+  return [matches, null]
+}
+
+function scanPath(target: string, pattern: string): [int, Error?] {
+  const clean = normalize(target)
+  if (isFile(clean)) {
+    return scanFile(clean, pattern)
+  }
+  if (!isDir(clean)) {
+    return [0, Error(`path not found: ${clean}`)]
+  }
+  const [entries, derr] = list(clean)
+  if (derr != null) {
+    return [0, derr]
+  }
+  let total = 0
+  for (const name of entries) {
+    const child = join(clean, name)
+    if (isFile(child)) {
+      const [n, serr] = scanFile(child, pattern)
+      if (serr != null) {
+        return [total, serr]
+      }
+      total = total + n
+    }
+  }
+  return [total, null]
+}
+
+function main(): void {
+  const _flags = parseFlags()
+  const pattern = flag("pattern") ?? "ERROR|WARN"
+  const pos = positionals()
+  let target = "sample_logs"
+  const flagDir = flag("dir")
+  if (flagDir != null) {
+    target = flagDir
+  } else if (pos.length > 0) {
+    target = pos[0]
+  }
+
+  const [count, err] = scanPath(target, pattern)
+  if (err != null) {
+    println(`scan error: ${err.message}`)
+    exit(1)
+  }
+  println(`Matched ${count} line(s) for /${pattern}/`)
+}
+
+test "match matches UTF-8 log lines" {
+  const [hit, err] = match("ERROR.*🚀", "2026-12-26 ERROR failed 🚀 id=991")
+  assert(err == null)
+  if (err == null) {
+    assert(hit)
+  }
+}

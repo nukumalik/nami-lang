@@ -1,0 +1,106 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      extra_args:
+        description: "Optional arguments passed to benchmarks/run.py"
+        required: false
+        default: ""
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/benchmark.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: 22-Suite Benchmark (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install benchmark dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wrk time libsqlite3-dev
+
+      - name: Prefetch Rust benchmark crates
+        run: |
+          for dir in benchmarks/json/rust benchmarks/json_typed/rust benchmarks/regex_match/rust; do
+            cargo fetch --locked --manifest-path "$dir/Cargo.toml"
+          done
+
+      - name: Build Nami (release)
+        run: |
+          cargo build --release --locked -p nami_cli
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+
+      - name: Record runner environment
+        run: |
+          {
+            echo "## Nami Benchmark Run (\`${GITHUB_SHA::8}\`)"
+            echo ""
+            echo "### Runner Environment"
+            echo '```text'
+            uname -a
+            lscpu | grep -E "Model name|CPU\(s\)|Thread|Core" || true
+            echo "--- Toolchains ---"
+            nami --version || true
+            gcc --version | head -n 1 || true
+            clang --version | head -n 1 || true
+            rustc --version || true
+            go version || true
+            node --version || true
+            python3 --version || true
+            wrk --version 2>&1 | head -n 1 || true
+            /usr/bin/time --version 2>&1 | head -n 1 || true
+            echo '```'
+            echo ""
+          } | tee benchmark-env.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run 22-suite benchmark
+        env:
+          EXTRA_ARGS: ${{ github.event.inputs.extra_args || '' }}
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086
+          python3 benchmarks/run.py $EXTRA_ARGS 2>&1 | tee benchmark-output.txt
+
+      - name: Publish results to Job Summary
+        if: always()
+        run: |
+          if [ -s benchmark-output.txt ]; then
+            cat benchmark-output.txt >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "_No benchmark output produced._" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nami-benchmark-results-${{ github.run_number }}
+          path: |
+            benchmark-env.md
+            benchmark-output.txt
+            docs/benchmarks.md
+            benchmarks/*.md
+            benchmarks/*.json
+            benchmarks/*.csv
+          if-no-files-found: ignore
+          retention-days: 30

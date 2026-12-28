@@ -1,0 +1,27 @@
+import { println } from "std/io"
+
+function main(): void {
+  const fromStr = toInt("42") ?? 0
+  const truncated = toInt(3.9)
+  const boolInt = toInt(true)
+  println(`toInt: ${fromStr}, ${truncated}, ${boolInt}`)
+
+  const parsedFloat = toFloat("3.14") ?? 0.0
+  const intToFloat = toFloat(10)
+  const badFloat = toFloat("oops") ?? -1.0
+  println(`toFloat: ${parsedFloat}, ${intToFloat}, ${badFloat}`)
+
+  const s1 = toString(123)
+  const s2 = toString(2.5)
+  const s3 = toString(false)
+  println(`toString: ${s1}, ${s2}, ${s3}`)
+
+  println(`toBool(0): ${toBool(0)}`)
+  println(`toBool(1): ${toBool(1)}`)
+  println(`toBool(0.0): ${toBool(0.0)}`)
+  println(`toBool(""): ${toBool("")}`)
+  println(`toBool("nami"): ${toBool("nami")}`)
+  println(`strict !false: ${!false}, !!true: ${!!true}`)
+  println(`!toBool(""): ${!toBool("")}`)
+  println(`!toBool("nami"): ${!toBool("n")}`)
+}

@@ -1,0 +1,26 @@
+import { serveOn, text, status, HttpRequest, HttpResponse } from "std/http"
+import { args, exit } from "std/os"
+import { eprintln } from "std/io"
+
+function handle(req: HttpRequest): HttpResponse {
+  if (req.path == "/plaintext") {
+    return text(200, "Hello, World!")
+  }
+  return status(404)
+}
+
+function main(): void {
+  const argv = args()
+  let port = 18080
+  if (argv.length > 1) {
+    const parsed = toInt(argv[1])
+    if (parsed != null) {
+      port = parsed
+    }
+  }
+  const [ok, err] = serveOn("127.0.0.1", port, (req: HttpRequest) => handle(req))
+  if (err != null) {
+    eprintln(err.message)
+    exit(1)
+  }
+}

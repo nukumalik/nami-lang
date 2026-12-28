@@ -1,0 +1,130 @@
+{
+  "Main Function": {
+    "prefix": "main",
+    "body": [
+      "import { println } from \"std/io\"",
+      "",
+      "function main(): void {",
+      "  $0",
+      "}"
+    ],
+    "description": "Nami main entrypoint with std/io println"
+  },
+  "Import Named": {
+    "prefix": "imp",
+    "body": [
+      "import { ${1:symbol} } from \"std/${2:io}\""
+    ],
+    "description": "Import named symbols from a std/* module"
+  },
+  "Import Namespace": {
+    "prefix": "impns",
+    "body": [
+      "import * as ${1:http} from \"std/${1:http}\""
+    ],
+    "description": "Namespace import (e.g. import * as http from \"std/http\")"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "function ${1:name}(${2:params}): ${3:void} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Nami function declaration"
+  },
+  "Test Block": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:description}\" {",
+      "  assertEq(${2:actual}, ${3:expected})",
+      "}"
+    ],
+    "description": "Nami unit test block"
+  },
+  "Ref Type": {
+    "prefix": "reftype",
+    "body": [
+      "ref type ${1:Node} = {",
+      "  ${2:value}: ${3:int},",
+      "  ${4:parent}?: weak ${1:Node}",
+      "}"
+    ],
+    "description": "ARC-managed reference type with weak parent link"
+  },
+  "Error Check": {
+    "prefix": "iferr",
+    "body": [
+      "if (${1:err} != null) {",
+      "  println(${1:err}.message)",
+      "  return",
+      "}"
+    ],
+    "description": "Go-style error guard with flow narrowing"
+  },
+  "Async Function": {
+    "prefix": "asyncfn",
+    "body": [
+      "async function ${1:name}(${2:params}): Promise<${3:void}> {",
+      "  $0",
+      "}"
+    ],
+    "description": "Nami async function returning Promise<T>"
+  },
+  "HTTP Server": {
+    "prefix": "httpserver",
+    "body": [
+      "import * as http from \"std/http\"",
+      "import { eprintln } from \"std/io\"",
+      "import { exit } from \"std/os\"",
+      "",
+      "function handle(req: http.Request): http.Response {",
+      "  if (req.path == \"/health\") {",
+      "    return http.json(200, \"{\\\"ok\\\":true}\")",
+      "  }",
+      "  return http.text(404, \"not found\")",
+      "}",
+      "",
+      "function main(): void {",
+      "  const [_, err] = http.serveOn(\"127.0.0.1\", ${1:8080}, (req: http.Request) => handle(req))",
+      "  if (err != null) {",
+      "    eprintln(err.message)",
+      "    exit(1)",
+      "  }",
+      "}"
+    ],
+    "description": "Minimal HTTP/1.1 server using namespace import"
+  },
+  "Bitwise u64 FNV-1a": {
+    "prefix": "fnv1a",
+    "body": [
+      "let h: u64 = 14695981039346656037",
+      "const prime: u64 = 1099511628211",
+      "const mask: u64 = 0xff",
+      "h = (h ^ ${1:byte}) * prime",
+      "h = h ^ (h >> 32)"
+    ],
+    "description": "FNV-1a 64-bit hash mixing with u64 and bitwise operators"
+  },
+  "Extern C Block": {
+    "prefix": "externc",
+    "body": [
+      "extern \"C\" {",
+      "  header: \"${1:math.h}\"",
+      "  link: \"${2:m}\"",
+      "  function ${3:sqrt}(${4:x: float}): ${5:float}",
+      "}"
+    ],
+    "description": "Nami extern \"C\" FFI block"
+  },
+  "Switch Expression": {
+    "prefix": "switch",
+    "body": [
+      "switch (${1:value}) {",
+      "  case ${2:1} => ${3:\"one\"}",
+      "  default => ${4:\"other\"}",
+      "}"
+    ],
+    "description": "Exhaustive Nami switch expression with default arm"
+  }
+}

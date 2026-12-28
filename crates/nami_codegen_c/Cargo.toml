@@ -1,0 +1,9 @@
+[package]
+name = "nami_codegen_c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nami_parser = { path = "../nami_parser" }
+nami_types = { path = "../nami_types" }

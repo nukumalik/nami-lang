@@ -1,0 +1,8 @@
+[package]
+name = "nami_parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nami_lexer = { path = "../nami_lexer" }

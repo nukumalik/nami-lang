@@ -1,0 +1,18 @@
+import { println } from "std/io"
+import { sha256, hmacSha256 } from "std/crypto"
+
+function main(): void {
+  const key = "nami-benchmark-secret-key-2026"
+  const msg = "payload:user=42;role=admin;ts=1766900000"
+  let hits = 0
+  let last = ""
+  for (let i = 0; i < 20000; i = i + 1) {
+    const h = sha256(msg)
+    const mac = hmacSha256(key, h)
+    if (mac.startsWith("0") || mac.startsWith("1") || mac.startsWith("a") || mac.startsWith("b")) {
+      hits = hits + 1
+    }
+    last = mac
+  }
+  println(`${hits} ${last.slice(0, 16)}`)
+}

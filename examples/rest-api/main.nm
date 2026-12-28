@@ -1,0 +1,105 @@
+import { println } from "std/io"
+import { parseFlags, flag, has } from "std/cli"
+import { exit } from "std/os"
+import { decode, encode } from "std/json"
+import { serveWithOptions, ServeOptions, HttpRequest, HttpResponse, json, status } from "std/http"
+
+extern "C" {
+  header: "./db.h"
+  link: "sqlite3"
+
+  function nami_db_open(path: string): int
+  function nami_db_create_note(title: string, body: string): int
+  function nami_db_delete_note(id: int): int
+  function nami_db_list_notes_json(): string
+}
+
+type CreateNote = {
+  title!: string
+  body!: string
+}
+
+type Note = {
+  id!: int
+  title!: string
+  body!: string
+}
+
+function handleRequest(req: HttpRequest): HttpResponse {
+  if (req.path == "/health" && req.method == "GET") {
+    return json(200, `{"ok":true}`)
+  }
+  if (req.path == "/notes" && req.method == "GET") {
+    const listJson = nami_db_list_notes_json()
+    return json(200, listJson)
+  }
+  if (req.path == "/notes" && req.method == "POST") {
+    const [payload, err] = decode<CreateNote>(req.body)
+    if (err != null) {
+      return json(400, `{"error":"invalid JSON body"}`)
+    }
+    const id = nami_db_create_note(payload.title, payload.body)
+    if (id < 0) {
+      return json(500, `{"error":"database insert failed"}`)
+    }
+    const created: Note = { id: id, title: payload.title, body: payload.body }
+    return json(201, encode(created))
+  }
+  if (req.path == "/notes" && req.method == "DELETE") {
+    if (!req.query.startsWith("id=")) {
+      return json(400, `{"error":"missing id query parameter"}`)
+    }
+    const rawId = req.query.replace("id=", "")
+    const id = toInt(rawId)
+    if (id == null) {
+      return json(400, `{"error":"invalid id"}`)
+    }
+    if (id <= 0) {
+      return json(400, `{"error":"invalid id"}`)
+    }
+    const deleted = nami_db_delete_note(id)
+    if (deleted <= 0) {
+      return json(404, `{"error":"note not found"}`)
+    }
+    return json(200, `{"deleted":true,"id":${id}}`)
+  }
+  return status(404)
+}
+
+function main(): void {
+  const _flags = parseFlags()
+  const dbPath = flag("db") ?? ":memory:"
+  const port = toInt(flag("port") ?? "8080") ?? 8080
+  const host = flag("host") ?? "127.0.0.1"
+  const reusePort = !has("no-reuse-port")
+
+  if (nami_db_open(dbPath) != 0) {
+    println(`Failed to open SQLite database: ${dbPath}`)
+    exit(1)
+  }
+
+  println(`REST API listening on http://${host}:${port} (db=${dbPath}, reusePort=${reusePort})`)
+  const opts: ServeOptions = {
+    host: host,
+    port: port,
+    reusePort: reusePort,
+    backlog: 128
+  }
+  const [ok, err] = serveWithOptions(opts, (req: HttpRequest): HttpResponse => handleRequest(req))
+  if (err != null) {
+    println(`server error: ${err.message}`)
+    exit(1)
+  }
+  if (!ok) {
+    exit(1)
+  }
+}
+
+test "CreateNote JSON decode/encode roundtrip" {
+  const [note, err] = decode<CreateNote>(`{"title":"Hello","body":"Nami"}`)
+  assert(err == null)
+  if (err == null) {
+    assertEq(note.title, "Hello")
+    assertEq(note.body, "Nami")
+  }
+}

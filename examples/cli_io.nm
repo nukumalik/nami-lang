@@ -1,0 +1,34 @@
+import { println } from "std/io"
+import { read, write, remove } from "std/fs"
+import { args, exit } from "std/os"
+
+function main(): void {
+  const argv = args()
+  println(`argc=${argv.length}`)
+
+  const path = "nami_cli_io_demo.txt"
+  const [ok, werr] = write(path, "Hello from Nami stdlib!\n")
+  if (werr != null) {
+    println(`write failed: ${werr.message}`)
+    exit(1)
+  }
+  println(`wrote ok=${ok}`)
+
+  const [content, rerr] = read(path)
+  if (rerr != null) {
+    println(`read failed: ${rerr.message}`)
+    exit(1)
+  }
+  println(`content: ${content}`)
+
+  const [_removed, rmErr] = remove(path)
+  if (rmErr != null) {
+    println(`remove failed: ${rmErr.message}`)
+    exit(1)
+  }
+
+  const [_missing, merr] = read("does_not_exist_nami_xyz.txt")
+  if (merr != null) {
+    println(`expected missing error: ${merr.message}`)
+  }
+}

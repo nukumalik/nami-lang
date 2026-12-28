@@ -1,0 +1,16 @@
+import { println } from "std/io"
+
+function main(): void {
+  let nums: int[] = []
+  const n = 500000
+  for (let i = 0; i < n; i = i + 1) {
+    nums.push(i)
+  }
+  const evens = nums.filter(x => x % 2 == 0)
+  const scaled = evens.map(x => x * 3 + 1)
+  let sum = 0
+  for (const v of scaled) {
+    sum = sum + v
+  }
+  println(sum)
+}

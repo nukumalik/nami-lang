@@ -1,0 +1,24 @@
+// Example: Using SQLite3 from Nami via `extern "C"`
+//
+// Prerequisites:
+//   - Debian/Ubuntu: sudo apt-get install libsqlite3-dev
+//   - macOS:         brew install sqlite
+//
+// Run:
+//   nami run examples/sqlite3.nm
+// Build release binary:
+//   nami build examples/sqlite3.nm --release -o sqlite_demo
+
+import { println } from "std/io"
+
+extern "C" {
+  header: "sqlite3.h"
+  link: "sqlite3"
+
+  function sqlite3_libversion(): string
+}
+
+function main(): void {
+  const version = sqlite3_libversion()
+  println(`SQLite version: ${version}`)
+}

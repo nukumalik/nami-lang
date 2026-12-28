@@ -1,0 +1,4 @@
+[package]
+name = "log-scanner"
+version = "1.0.0"
+entry = "main.nm"

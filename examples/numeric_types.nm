@@ -1,0 +1,14 @@
+import { println } from "std/io"
+
+function main(): void {
+  const a: i32 = 42
+  const b: i32 = 8
+  const sum: i32 = a + b
+  const byte: u8 = 255
+  const f: f32 = 1.5
+  const g: f32 = 2.0
+  const prod: f32 = f * g
+  const wide: int = toInt(sum)
+  println(`sum=${sum} wide=${wide} byte=${byte} prod=${prod}`)
+  println(`back=${toI32(wide)} u8=${toU8(200)} f32=${toF32(prod)}`)
+}

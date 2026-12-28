@@ -1,0 +1,10 @@
+import { println } from "std/io"
+
+function main(): void {
+  const pi = 3.14159
+  let last = ""
+  for (let i = 0; i < 100000; i = i + 1) {
+    last = `${i:06d}:${i:04x}:${pi:.2f}`
+  }
+  println(last)
+}

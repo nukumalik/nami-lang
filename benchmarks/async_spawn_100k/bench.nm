@@ -1,0 +1,15 @@
+import { println } from "std/io"
+import { sleepAsync } from "std/time"
+
+async function work(x: int): Promise<int> {
+  await sleepAsync(0)
+  return (x * 3 + 1) % 97
+}
+
+async function main(): Promise<void> {
+  let sum = 0
+  for (let i = 0; i < 100000; i = i + 1) {
+    sum = sum + await work(i)
+  }
+  println(sum)
+}

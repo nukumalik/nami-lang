@@ -1,0 +1,24 @@
+import { println } from "std/io"
+
+function apply(f: (int) => int, x: int): int {
+  return f(x)
+}
+
+function makeAdder(base: int): (int) => int {
+  const adder = (x: int): int => {
+    return base + x
+  }
+  return adder
+}
+
+function main(): void {
+  const doubleFn: (int) => int = (x: int) => x * 2
+  println(`double=${doubleFn(21)} apply=${apply(doubleFn, 5)}`)
+
+  const prefix = "hi-"
+  const greeter = (name: string): string => `${prefix}${name}`
+  println(greeter("nami"))
+
+  const add10 = makeAdder(10)
+  println(`add10=${add10(32)}`)
+}

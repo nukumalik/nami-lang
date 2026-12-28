@@ -1,0 +1,5 @@
+2026-12-26T00:01:02Z INFO  server started on 127.0.0.1:8080
+2026-12-26T00:01:05Z WARN  slow query detected: 420ms
+2026-12-26T00:01:07Z ERROR failed to parse payload 🚀 id=991
+2026-12-26T00:01:09Z INFO  health check ok
+2026-12-26T00:01:12Z ERROR connection reset by peer αβγ

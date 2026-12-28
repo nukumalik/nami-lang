@@ -1,0 +1,38 @@
+import { println } from "std/io"
+import { exit } from "std/os"
+import { parse, stringify } from "std/json"
+
+function main(): void {
+  const payload = "{\"name\":\"Nami\",\"version\":2,\"fast\":true,\"tags\":[\"typed\",\"arc\",\"native\"],\"nested\":{\"a\":10,\"b\":20,\"c\":30}}"
+  let checksum = 0
+  let lastLen = 0
+  for (let i = 0; i < 50000; i = i + 1) {
+    const [doc, err] = parse(payload)
+    if (err != null) {
+      println(err.message)
+      exit(1)
+    }
+    const ver = doc.get("version")
+    if (ver != null) {
+      checksum = checksum + (ver.asInt() ?? 0)
+    }
+    const nested = doc.get("nested")
+    if (nested != null) {
+      const a = nested.get("a")
+      if (a != null) {
+        checksum = checksum + (a.asInt() ?? 0)
+      }
+      const c = nested.get("c")
+      if (c != null) {
+        checksum = checksum + (c.asInt() ?? 0)
+      }
+    }
+    const tags = doc.get("tags")
+    if (tags != null) {
+      checksum = checksum + tags.length
+    }
+    const out = stringify(doc)
+    lastLen = out.length
+  }
+  println(`${checksum} ${lastLen}`)
+}

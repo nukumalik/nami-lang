@@ -1,0 +1,31 @@
+import { serveOn, json, status, HttpRequest, HttpResponse } from "std/http"
+import { parse, stringify } from "std/json"
+import { args, exit } from "std/os"
+import { eprintln } from "std/io"
+
+function handle(req: HttpRequest): HttpResponse {
+  if (req.path == "/echo" && req.method == "POST") {
+    const [doc, err] = parse(req.body)
+    if (err != null) {
+      return json(400, "{\"error\":\"invalid JSON\"}")
+    }
+    return json(200, stringify(doc))
+  }
+  return status(404)
+}
+
+function main(): void {
+  const argv = args()
+  let port = 18090
+  if (argv.length > 1) {
+    const parsed = toInt(argv[1])
+    if (parsed != null) {
+      port = parsed
+    }
+  }
+  const [ok, err] = serveOn("127.0.0.1", port, (req: HttpRequest) => handle(req))
+  if (err != null) {
+    eprintln(err.message)
+    exit(1)
+  }
+}

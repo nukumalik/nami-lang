@@ -1,0 +1,23 @@
+import { println } from "std/io"
+import { readAsync } from "std/fs"
+import { sleepAsync } from "std/time"
+
+async function compute(a: int, b: int): Promise<int> {
+  return a + b
+}
+
+async function main(): Promise<void> {
+  const sum = await compute(20, 22)
+  println(`sum=${sum}`)
+
+  const timer = sleepAsync(5)
+  const fileP = readAsync("README.md")
+  await timer
+
+  const [content, err] = await fileP
+  if (err != null) {
+    println(`read error: ${err.message}`)
+    return
+  }
+  println(`readme bytes=${content.length}`)
+}

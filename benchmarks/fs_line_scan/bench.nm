@@ -1,0 +1,24 @@
+import { println } from "std/io"
+import { read } from "std/fs"
+import { exit } from "std/os"
+
+function main(): void {
+  const path = "/tmp/nami_bench_lines.txt"
+  const [content, err] = read(path)
+  if (err != null) {
+    println(err.message)
+    exit(1)
+  }
+  const lines = content.split("\n")
+  let matched = 0
+  let totalBytes = 0
+  for (const line of lines) {
+    if (line.length > 0) {
+      totalBytes = totalBytes + line.length
+      if (line.includes("ERROR")) {
+        matched = matched + 1
+      }
+    }
+  }
+  println(`${matched} ${totalBytes}`)
+}

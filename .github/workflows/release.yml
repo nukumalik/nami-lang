@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: nami-${{ github.ref_name }}-linux-x86_64.tar.gz
+            bin: nami
+            ext: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: nami-${{ github.ref_name }}-macos-arm64.tar.gz
+            bin: nami
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-gnu
+            archive: nami-${{ github.ref_name }}-windows-x86_64.zip
+            bin: nami.exe
+            ext: zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Setup MinGW-w64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
+      - name: Verify C toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          where gcc
+          gcc --version
+      - name: Build release binary
+        run: cargo build --release --locked -p nami_cli --target ${{ matrix.target }}
+      - name: Smoke test nami.exe without MinGW/MSYS2 on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "target/${{ matrix.target }}/release/${{ matrix.bin }}" lex examples/hello.nm | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "nami.exe failed on clean PATH (missing runtime DLL?)" }
+      - name: Package binary & checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
+          cp README.md LICENSE-MIT LICENSE-APACHE dist/ 2>/dev/null || cp README.md dist/
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path dist\* -DestinationPath '${{ matrix.archive }}' -Force"
+          else
+            tar -C dist -czf "${{ matrix.archive }}" .
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
+          else
+            shasum -a 256 "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: |
+            ${{ matrix.archive }}
+            ${{ matrix.archive }}.sha256
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Combine SHA256SUMS
+        run: cat artifacts/*.sha256 > artifacts/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
+            artifacts/SHA256SUMS.txt

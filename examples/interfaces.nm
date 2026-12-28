@@ -1,0 +1,41 @@
+import { println } from "std/io"
+
+interface Named {
+  name: string
+  greet(self): string
+}
+
+type User = {
+  id!: int
+  name: string
+}
+
+function User.greet(self): string {
+  return `Hello, I am ${self.name}`
+}
+
+type Bot = {
+  name: string
+  model: string
+}
+
+function Bot.greet(self): string {
+  return `Beep boop, ${self.name} (${self.model})`
+}
+
+function introduce(entity: Named): void {
+  println(`[${entity.name}] ${entity.greet()}`)
+}
+
+function main(): void {
+  const alice: User = { id: 1, name: "Alice" }
+  const r2: Bot = { name: "R2-D2", model: "Astromech" }
+
+  introduce(alice)
+  introduce(r2)
+
+  const cast: Named[] = [alice, r2]
+  for (const member of cast) {
+    introduce(member)
+  }
+}

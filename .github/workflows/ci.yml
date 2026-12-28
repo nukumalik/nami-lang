@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  check-and-test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Setup MinGW-w64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
+      - name: Verify C toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          where gcc
+          gcc --version
+      - name: Test
+        run: cargo test --workspace
+      - name: Run examples
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in examples/*.nm; do
+            echo "=== $f ==="
+            if [ "$(basename "$f")" = "http_server.nm" ]; then
+              cargo run -q -p nami_cli -- check "$f"
+              continue
+            fi
+            cargo run -q -p nami_cli -- run "$f"
+          done
+      - name: Test Gate 3 showcase projects (log-scanner & rest-api)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run -q -p nami_cli -- test examples/log-scanner/main.nm
+          cargo run -q -p nami_cli -- run examples/log-scanner/main.nm -- --dir examples/log-scanner/sample_logs --pattern "ERROR|WARN"
+          cargo run -q -p nami_cli -- check examples/rest-api/main.nm
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev
+            cargo run -q -p nami_cli -- test examples/rest-api/main.nm
+            cargo run -q -p nami_cli -- build examples/rest-api/main.nm --release -o /tmp/nami_rest_api_ci
+            rm -f /tmp/nami_rest_api_ci
+          fi
+      - name: Smoke test std/fs, std/regex, and std/http
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir=$(mktemp -d)
+          cat > "$tmp_dir/smoke.nm" <<'EOF'
+          import { println } from "std/io"
+          import { write, read, remove } from "std/fs"
+          import { find } from "std/regex"
+          import { request, HttpClientRequest } from "std/http"
+
+          function main(): void {
+            const p = "nami_smoke_utf8.txt"
+            const [wok, werr] = write(p, "halo\n🚀\n")
+            if (werr != null) { println("WRITE_ERR"); return }
+            if (!wok) { println("WRITE_ERR"); return }
+            const [txt, rerr] = read(p)
+            if (rerr != null) { println("READ_ERR"); return }
+            const [_, derr] = remove(p)
+            if (derr != null) { println("DEL_ERR"); return }
+            const [hit, rxerr] = find("a.b", "a🚀b")
+            if (rxerr != null) { println("REGEX_ERR"); return }
+            if ((hit ?? "") != "a🚀b") { println("REGEX_ERR"); return }
+            let hdrs: Map<string, string> = {}
+            const req: HttpClientRequest = {
+              method: "GET",
+              url: "ftp://invalid.example.com",
+              headers: hdrs,
+              body: "",
+              timeoutMs: 500
+            }
+            const [resp, herr] = request(req)
+            if (herr == null) { println(resp.status); return }
+            println(txt.length > 0)
+          }
+          EOF
+          cargo run -q -p nami_cli -- run "$tmp_dir/smoke.nm"
+          rm -rf "$tmp_dir"
+      - name: ARC leak & ASan/UBSan check on examples
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in examples/*.nm; do
+            echo "=== ARC+ASan: $f ==="
+            tmp_c=$(mktemp /tmp/nami_ci_XXXXXX.c)
+            tmp_bin=$(mktemp /tmp/nami_ci_XXXXXX)
+            cargo run -q -p nami_cli -- emit-c "$f" > "$tmp_c"
+            cc -O1 -g -std=c11 -DNAMI_ARC_DEBUG -fsanitize=address,undefined -fno-omit-frame-pointer "$tmp_c" -o "$tmp_bin" -lm -lpthread
+            if [ "$(basename "$f")" = "http_server.nm" ]; then
+              rm -f "$tmp_c" "$tmp_bin"
+              continue
+            fi
+            err_out=$(mktemp /tmp/nami_ci_err_XXXXXX)
+            "$tmp_bin" > /dev/null 2> "$err_out"
+            cat "$err_out"
+            grep -qx "ARC_LIVE=0" "$err_out"
+            rm -f "$tmp_c" "$tmp_bin" "$err_out"
+          done
+
+  windows-msvc:
+    name: Windows MSVC (cl.exe) Smoke
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Setup MSVC Developer Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Build and run hello/regex/fs smoke tests with CC=cl.exe
+        shell: pwsh
+        env:
+          CC: cl.exe
+        run: |
+          cargo build --locked -p nami_cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./target/debug/nami.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./target/debug/nami.exe run examples/hello.nm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./target/debug/nami.exe run examples/json.nm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./target/debug/nami.exe test examples/log-scanner/main.nm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

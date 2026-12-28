@@ -1,0 +1,17 @@
+import { println } from "std/io"
+
+function makeGreeting(name: string, n: int): string {
+  let msg = `Hello, ${name} #${n}`
+  msg = `${msg}!`
+  return msg
+}
+
+function main(): void {
+  let last = ""
+  for (let i = 0; i < 200000; i = i + 1) {
+    const g = makeGreeting("Nami", i)
+    const copy = g
+    last = copy
+  }
+  println(last)
+}

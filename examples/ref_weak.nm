@@ -1,0 +1,25 @@
+import { println } from "std/io"
+
+ref type Node = {
+  name: string,
+  child?: Node,
+  parent?: weak Node
+}
+
+function main(): void {
+  let expired: weak Node? = null
+
+  if (true) {
+    let root: Node = { name: "root" }
+    let leaf: Node = { name: "leaf", parent: root }
+    root.child = leaf
+
+    // Break reference cycle with `weak` parent pointer
+    println(`child's parent: ${leaf.parent?.name ?? "none"}`)
+    expired = leaf
+    println(`while alive: ${expired?.name ?? "expired"}`)
+  }
+
+  // Once strong refs leave scope, weak ref automatically reads as null
+  println(`after scope: ${expired?.name ?? "expired"}`)
+}

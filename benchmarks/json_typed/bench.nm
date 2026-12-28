@@ -1,0 +1,34 @@
+import { println } from "std/io"
+import { exit } from "std/os"
+import { decode, encode } from "std/json"
+
+type Nested = {
+  a: int,
+  b: int,
+  c: int
+}
+
+type Payload = {
+  name: string,
+  version: int,
+  fast: bool,
+  tags: string[],
+  nested: Nested
+}
+
+function main(): void {
+  const raw = "{\"name\":\"Nami\",\"version\":2,\"fast\":true,\"tags\":[\"typed\",\"arc\",\"native\"],\"nested\":{\"a\":10,\"b\":20,\"c\":30}}"
+  let checksum = 0
+  let lastLen = 0
+  for (let i = 0; i < 50000; i = i + 1) {
+    const [doc, err] = decode<Payload>(raw)
+    if (err != null) {
+      println(err.message)
+      exit(1)
+    }
+    checksum = checksum + doc.version + doc.nested.a + doc.nested.c + doc.tags.length
+    const out = encode(doc)
+    lastLen = out.length
+  }
+  println(`${checksum} ${lastLen}`)
+}

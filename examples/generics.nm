@@ -1,0 +1,43 @@
+import { println } from "std/io"
+
+interface Named {
+  name: string
+}
+
+type User = {
+  name: string
+  age: int
+}
+
+type Box<T> = {
+  value: T
+}
+
+type Pair<A, B> = {
+  first: A
+  second: B
+}
+
+function identity<T>(x: T): T {
+  return x
+}
+
+function greet<T: Named>(item: T): string {
+  return `Hello, ${item.name}!`
+}
+
+function main(): void {
+  const num = identity(42)
+  const text = identity("nami")
+  println(`identity: ${num}, ${text}`)
+
+  const intBox: Box<int> = { value: 99 }
+  const strBox: Box<string> = { value: "generic" }
+  println(`boxes: ${intBox.value}, ${strBox.value}`)
+
+  const pair: Pair<string, int> = { first: "score", second: 100 }
+  println(`pair: ${pair.first}=${pair.second}`)
+
+  const user: User = { name: "Nami", age: 1 }
+  println(greet(user))
+}

@@ -1,0 +1,17 @@
+import { println } from "std/io"
+
+function main(): void {
+  let h: u64 = 14695981039346656037
+  const prime: u64 = 1099511628211
+  const mask: u64 = 0xff
+  const limit: u64 = 5000000
+  const mul: u64 = 131
+  const add: u64 = 17
+  const one: u64 = 1
+  for (let i: u64 = 0; i < limit; i = i + one) {
+    const b: u64 = (i * mul + add) & mask
+    h = (h ^ b) * prime
+    h = h ^ (h >> 32)
+  }
+  println(`${h:016x}`)
+}

@@ -1,0 +1,21 @@
+import { println } from "std/io"
+
+function sumArray(nums: int[]): int {
+  let total = 0
+  for (const n of nums) {
+    total = total + n
+  }
+  return total
+}
+
+function main(): void {
+  let scores: int[] = [10, 20, 30, 40]
+  scores[0] = 15
+
+  println(`Total: ${sumArray(scores)}`)
+
+  const names: string[] = ["Alice", "Bob", "Nami"]
+  for (let i = 0; i < names.length; i = i + 1) {
+    println(`[${i}] ${names[i]}`)
+  }
+}

@@ -1,0 +1,86 @@
+# Nami (nami-lang)
+
+> Nami (`.nm`) is a statically typed, natively compiled programming language with TypeScript-family syntax, Rust-inspired safety, Go-style error handling, and deterministic compile-time ARC memory management. Its zero-dependency 5-crate Rust compiler lowers `.nm` source directly to pure ISO C11 (`cc -O2 -std=c11`), producing 14–42 KB native binaries with ~0.5 ms startup and zero GC pauses. Current version: `v0.1.0` (`edition = "2027"`, backward-compatible with `edition = "2026"`).
+
+Key rules and idioms for writing accurate Nami (`v0.1.0`) code:
+- **No JS/TS pitfalls**: No `class`, `new`, `this`, `extends`, `throw`, `try`/`catch`, `undefined`, `any`, or implicit type coercion. Booleans are strictly `bool` (`if (count > 0)`, never `if (count)`). Use explicit conversions: `toInt`, `toI32`, `toU8`, `toF32`, `toFloat`, `toString`, `toBool`.
+- **Primitives & fixed-width types**: `int` (`int64_t`), `i32` (`int32_t`), `u8` (`uint8_t`), `float` (`double`), `f32` (`float`), `bool`, `string` (UTF-8 ARC), `void`, `Error` (with `.message: string`), `ptr` / `ptr?` (`void*`).
+- **Immutability**: `const` is deeply immutable (binding, struct fields, array/map elements, mutating methods). `let` allows reassignment and mutation of non-`!` fields.
+- **Structs, methods & unions**: Stack value structs use `type Name = { id!: int, name: string, email?: string }` (`!` = always immutable, `?` = optional `T?` defaulting to `null`). Methods are external: `function Name.method(self, ...): Ret` with auto-inferred `self` mutability (no `mut self`). Discriminated unions use literal `bool` or `string` tag fields with exhaustive `switch (x) { case ... => ... }` expressions.
+- **Nullables & errors**: Single nullable type `T?` with flow-sensitive narrowing, optional chaining `?.`, null-coalescing `??`, and early-return propagation `?`. Fallible functions return Go-style `[T, Error?]` tuples; the compiler rejects reading `val` before checking `if (err != null)`.
+- **Memory & ARC**: Stack-first values + deterministic scope-based recursive ARC (`ARC_LIVE=0`). Use `ref type` + `weak T?` for shared identity or breaking reference cycles. Contextual `arena { ... }` blocks provide O(1) bulk-freed scratch slabs; parameter-only `view string` / `view u8[]` enables zero-copy non-escaping borrowing.
+- **Generics, interfaces & closures**: Monomorphized generics `<T>` and `<T: Interface>` with call-site inference; structural `interface` (no `implements` keyword); first-class closures `(ParamTypes) => Ret`.
+- **Modules & stdlib**: Explicit ES-style `import { ... } from "./mod"` and `export`. All standard library symbols must be explicitly imported from virtual `"std/*"` modules (only `Error`, `assert`, and `assertEq` are global).
+- **Concurrency & C interop**: Hybrid `async`/`await` (`Promise<T>`) with single-threaded user code and lazy worker pool; direct `extern "C" { header: "...", link: "...", ... }` and zero-boilerplate `import c "header.h" [as alias] [link "lib"]`.
+- **Syntax & CLI**: Go-style automatic semicolon insertion (operators/`. ` stay at end of line; `{` and `} else {` stay on same line). CLI commands: `nami init`, `nami run`, `nami build [--release] [--strip]`, `nami test`, `nami fmt [--check]`, `nami check`, `nami emit-c`, `nami add`, `nami install`, `nami lsp`, `nami replay <file.nmreplay>`.
+
+## Getting Started & Guides
+
+- [Repository README](https://raw.githubusercontent.com/nukumalik/nami-lang/main/README.md): Project overview, 60-second Nami example, installation for Linux/macOS/Windows, benchmark highlights, and quick CLI commands.
+- [Documentation Index](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/README.md): Complete `v0.1.0` documentation map and role-based learning paths.
+- [Getting Started](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/guide/getting-started.md): Prerequisites, prebuilt binary & source installation, Windows toolchain setup (MinGW/Clang/MSVC), and first project walkthrough.
+- [From TypeScript to Nami](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/guide/from-typescript.md): Side-by-side mental model shift and code comparison for TypeScript/JavaScript developers.
+- [Toolchain & Packages](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/guide/toolchain.md): Full `nami` CLI reference, build profiles, runtime/object caches, `nami test`, Git package manager (`nami.toml`/`nami.lock`, `edition = "2026"`/`"2027"`), `nami lsp`, and VS Code extension.
+
+## Language Reference
+
+- [Syntax & Types](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/syntax-and-types.md): Comments, Go-style ASI rules, primitives and fixed-width numerics, deep `const` vs `let`, template format specifiers (`:06d`, `:.2f`, `:04x`), built-in `string` methods, and operator precedence.
+- [Functions, Closures & Extension Methods](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/functions-and-closures.md): Top-level functions, first-class closures, `function Type.method(self)` extension methods on structs and primitives, and auto-inferred `self` mutability.
+- [Structs, Unions & Exhaustive switch](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/structs-unions-switch.md): Stack value structs, `!` immutable and `?` optional field modifiers, discriminated unions, and exhaustive `switch`/`case` expressions.
+- [Error Handling & Nullables](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/errors-and-nullables.md): `T?`, `??`, `?.`, postfix `?` propagation, Go-style `[val, err]` tuples with compiler-enforced flow narrowing, and C11 lowering.
+- [Collections & Loops](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/collections-and-loops.md): Dynamic arrays `T[]`, HOF (`map`, `filter`, `find`, `forEach`) with 3-stage loop fusion, `Map<K, V>`, `for..of` (including zero-copy `memchr` `split` fusion), `for`, and `while`.
+- [Generics & Interfaces](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/generics-and-interfaces.md): Structural `interface` fat pointers, monomorphized generic functions/structs `<T>`, and compile-time interface bounds `<T: Interface>`.
+- [Type Conversions](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/type-conversions.md): Explicit `toInt`, `toI32`, `toU8`, `toF32`, `toFloat`, `toString`, `toBool`, and strict `!`/`!!` boolean semantics.
+- [Modules](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/modules.md): ES-style `import`/`export`, strict visibility, cycle detection, diamond deduplication, virtual `std/*` modules, and entry-point resolution (`./main.nm` then `./src/main.nm`).
+- [Memory Model & ARC](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/memory-and-arc.md): Stack vs heap layout, unified recursive `owned_scopes` ARC, `ref type` + `weak T?` cycle breaking, and `-DNAMI_ARC_DEBUG` (`ARC_LIVE=0`) verification.
+- [Concurrency & C Interop](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/language/concurrency-and-interop.md): Hybrid `async`/`await` (`Promise<T>`) with lazy POSIX worker pool, and `extern "C"` FFI with automatic string/pointer bridging.
+
+## Standard Library (std/*)
+
+- [Standard Library Overview](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/overview.md): Virtual module index and explicit import rules across all 12 built-in modules.
+- [std/io](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/io.md): `println`, `print`, `eprintln`, `eprint`, `readLine`, `readAllStdin`.
+- [std/fs](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/fs.md): `read`, `write`, `append`, `exists`, `remove`, `mkdir`, `list`, `rename`, `isDir`, `isFile`, `readAsync`.
+- [std/path](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/path.md): `join`, `dirname`, `basename`, `extname`, `normalize`, `isAbsolute`.
+- [std/os](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/os.md): `args`, `env`, `cwd`, `exit`.
+- [std/strings](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/strings.md): `fromCodePoint` plus built-in UTF-8 `string` methods (`trim`, `toUpper`, `toLower`, `includes`, `startsWith`, `endsWith`, `replace`, `split`, `charCount`, `chars`, `codePointAt`, `slice`, `indexOf`).
+- [std/math](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/math.md): `abs`, `abs`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `min`, `max`, `min`, `max`, `clamp`, `sin`, `cos`, `tan`, `log`, `exp`, `PI`, `E`.
+- [std/time](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/time.md): `now`, `nowSec`, `monotonic`, `sleep`, `sleepAsync`, `iso`, `format`.
+- [std/json](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/json.md): DOM (`parse`, `stringify`, `JsonValue`) and zero-DOM streaming typed serde (`decode<T>`, `encode`).
+- [std/http](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/http.md): Hardened non-blocking `epoll`/`kqueue` HTTP/1.1 server (`serve`, `serveOn`, `serveWithOptions`, chunked decoding, `SIGINT`/`SIGTERM` graceful shutdown, RFC 9110 `Date`/`204`/`304`/`HEAD`, smuggling/CRLF defenses), response helpers (`text`, `json`, `html`, `bytes`, `redirect`, `status`), query/form/cookie/path/multipart helpers (`decodeURI`, `parseQuery`, `parseForm`, `safePath`, `parseCookies`, `formatCookie`, `signCookie`, `verifyCookie`, `parseMultipart`), and hardened client (`get`, `post`, `request`).
+- [std/crypto](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/crypto.md): `sha256`, `sha256Bytes`, `hmacSha256`, `hmacSha256Bytes`, `toHex`, `fromHex`, `toBase64`, `fromBase64`, `toBase64Url`, `fromBase64Url`, `randomBytes`, `randomHex`, `timingSafeEqual`, `timingSafeEqualBytes`.
+- [std/regex](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/regex.md): Pure C11 Pike VM regex engine: `match`, `find`, `findAll`, `replace`, `replaceAll`, `split`.
+- [std/cli](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/stdlib/cli.md): `parseFlags`, `flag`, `has`, `positionals`.
+
+## Practical Cookbooks
+
+- [Build a CLI Tool](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/cookbooks/cli-tool.md): End-to-end CLI application using `std/cli`, `std/fs`, error tuples, and `--release` builds.
+- [Build a JSON REST API](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/cookbooks/rest-api.md): HTTP server with `std/http`, typed `decode<T>`/`encode`, routing, and testing.
+- [C Interop & SQLite](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/cookbooks/c-interop-sqlite.md): Wrapping C libraries and SQLite using `extern "C"` and `-I`/`-L` flags.
+
+## Compiler Architecture & Core Source
+
+- [Compiler Architecture & Feature Status](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/internals/architecture.md): 5-crate zero-dependency Rust pipeline, C11 optimizations, and shipped vs foundation status in `v0.1.0`.
+- [Workspace Cargo.toml](https://raw.githubusercontent.com/nukumalik/nami-lang/main/Cargo.toml): Rust edition `2024` workspace layout (`nami_lexer`, `nami_parser`, `nami_types`, `nami_codegen_c`, `nami_cli`).
+- [Lexer (`nami_lexer`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_lexer/src/lib.rs): Token definitions, keyword table, template format specifier lexing, and Go-style ASI.
+- [AST Definitions (`nami_parser`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_parser/src/ast.rs): Complete AST node types including `import c`, `arena { ... }`, `view T`, structs, unions, and generics.
+- [Parser (`nami_parser`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_parser/src/lib.rs): Recursive-descent + Pratt parser and contextual keyword rules (`arena`, `view`, `import c`, `of`, `as`, `link`, `self`, `Map`, `Promise`).
+- [Type Checker (`nami_types`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_types/src/lib.rs): Type environment, flow narrowing, exhaustiveness, mutability inference, and non-escaping `view` checks.
+- [Stdlib Type Signatures (`nami_types`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_types/src/stdlib.rs): Authoritative type definitions and signatures for all 12 virtual `std/*` modules.
+- [Comptime & Refinements (`nami_types`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_types/src/comptime.rs): Sandboxed `ComptimeEvaluator`, `FieldMeta` reflection, and `Refinement` range/length validators.
+- [C11 Codegen (`nami_codegen_c`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_codegen_c/src/lib.rs): Top-level ISO C11 emitter coordinating statements, expressions, ARC, IR, and runtime modules.
+- [ARC & Memory Lowering (`nami_codegen_c`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_codegen_c/src/arc.rs): Unified `owned_scopes` ARC, `_Thread_local` `ref type` freelists, and `weak T?` control blocks.
+- [Internal ANF/IR Ownership Pass (`nami_codegen_c`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_codegen_c/src/ir.rs): `Owned`/`Borrowed`/`Temp` classification, LIFO temporary release planning, and `Retain`/`Release` peephole elision.
+- [CLI Driver (`nami_cli`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/crates/nami_cli/src/main.rs): Subcommand dispatch, GCC/Clang/MSVC invocation, runtime archive caching, and module bundling.
+
+## Optional
+
+- [Changelog](https://raw.githubusercontent.com/nukumalik/nami-lang/main/CHANGELOG.md): Full version history including `v0.1.0` hardening release.
+- [Benchmarks (22 Suites)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/benchmarks.md): Reproducible head-to-head benchmarks against C, Rust, Go, Node.js, and Python 3.
+- [Stability Policy](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/internals/stability-policy.md): `v0.x` pre-1.0 development guidelines.
+- [Contributing Guide](https://raw.githubusercontent.com/nukumalik/nami-lang/main/docs/internals/contributing.md): Local verification workflow, ASan/UBSan + `ARC_LIVE=0` checks, and contribution guidelines.
+- [Examples: Error Handling](https://raw.githubusercontent.com/nukumalik/nami-lang/main/examples/error_handling.nm): Idiomatic `[T, Error?]` tuples and flow-sensitive narrowing.
+- [Examples: Structs & Unions](https://raw.githubusercontent.com/nukumalik/nami-lang/main/examples/structs.nm): Value structs, field modifiers (`!`, `?`), and extension methods.
+- [Examples: Reference Cycles (`ref` & `weak`)](https://raw.githubusercontent.com/nukumalik/nami-lang/main/examples/ref_weak.nm): `ref type` and `weak T?` cycle breaking with zero ARC leaks.
+- [Examples: Generics](https://raw.githubusercontent.com/nukumalik/nami-lang/main/examples/generics.nm): Monomorphized generic functions, structs, and interface bounds.
+- [Examples: HTTP Server](https://raw.githubusercontent.com/nukumalik/nami-lang/main/examples/http_server.nm): Non-blocking HTTP server using `std/http`.
+- [Examples: JSON Serde](https://raw.githubusercontent.com/nukumalik/nami-lang/main/examples/json.nm): Typed `decode<T>` and `encode` usage.

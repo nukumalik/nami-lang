@@ -1,0 +1,15 @@
+import { println } from "std/io"
+
+extern "C" {
+  header: "nami_custom_ext.h"
+  link: "nami_custom_ext"
+
+  function nami_ext_add_scaled(a: int, b: int, scale: int): int
+  function nami_ext_greeting(): string
+}
+
+function main(): void {
+  println(nami_ext_greeting())
+  const res = nami_ext_add_scaled(3, 4, 10)
+  println(`(3 + 4) * 10 = ${res}`)
+}

@@ -1,0 +1,35 @@
+import { println } from "std/io"
+
+function main(): void {
+  const n = 200
+  const sz = n * n
+  let a: float[] = []
+  let b: float[] = []
+  let c: float[] = []
+  for (let i = 0; i < sz; i = i + 1) {
+    a.push(0.0)
+    b.push(0.0)
+    c.push(0.0)
+  }
+  for (let i = 0; i < n; i = i + 1) {
+    for (let j = 0; j < n; j = j + 1) {
+      a[i * n + j] = toFloat((i * 17 + j * 31) % 100) / 100.0
+      b[i * n + j] = toFloat((i * 29 + j * 13) % 100) / 100.0
+    }
+  }
+  for (let i = 0; i < n; i = i + 1) {
+    const rowA = i * n
+    for (let k = 0; k < n; k = k + 1) {
+      const aik = a[rowA + k]
+      const rowB = k * n
+      for (let j = 0; j < n; j = j + 1) {
+        c[rowA + j] = c[rowA + j] + aik * b[rowB + j]
+      }
+    }
+  }
+  let sum = 0.0
+  for (let i = 0; i < sz; i = i + 1) {
+    sum = sum + c[i]
+  }
+  println(`${sum:.4f}`)
+}
